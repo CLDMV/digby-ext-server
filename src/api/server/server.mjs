@@ -13,11 +13,16 @@
 import { self } from "@cldmv/rummage/runtime";
 import { setupSettings } from "@cldmv/rummage/storage";
 import { settings as _settingsSchema } from "../../../sql/settings.mjs";
+import { clearPointers } from "../../lib/state.mjs";
 // Uncomment when you have tables to query:
 // import { eq } from "@cldmv/rummage/storage";
 // import { someTable } from "../../../sql/schema.mjs";
 
 export function activate(context) {
+	// A fresh boot starts with no snapshot: drop every pointer the last instance left (CLDMV/digby#63 §12.1 —
+	// the pointer is cleared at activate), so the query path fails closed until views pushes a classifier.
+	clearPointers();
+
 	// Wire this extension's settings declaration to its storage scope so the
 	// sibling leaves at src/api/server/settings/*.mjs can resolve what they
 	// validate against + which scope to read/write. Must run before any

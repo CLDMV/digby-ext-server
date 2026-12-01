@@ -35,5 +35,12 @@ export default {
 	// The DNS wire codec lives in the wire extension (CLDMV/digby#42): the loader mounts and activates it
 	// BEFORE this one, and the root leaf's activate() reads self.wire (imported from @cldmv/rummage/runtime)
 	// and throws unless self.wire.decode is a function — a missing or unpublished wire surface fails the mount.
-	requires: ["@cldmv/digby-ext-wire"]
+	requires: ["@cldmv/digby-ext-wire"],
+	// The compiled views classifier (CLDMV/digby#63): views pushes its snapshot at the end of its compile tick,
+	// and nobody else may. The leaf is not in `public`, and the entry is relative to this package's OWN mount —
+	// the slug: rummage resolves it as mountPathOf(ext) + "." + entry, so "snapshot.set" opens
+	// server.snapshot.set. "server.snapshot.set" would open server.server.snapshot.set, a leaf that does not
+	// exist, and nothing refuses it at boot (rummage docs/extension-host.md:330 — "drive.scope" sits on the
+	// registrant whose leaf is project.drive.scope).
+	callers: { "snapshot.set": ["@cldmv/digby-ext-views"] }
 };
