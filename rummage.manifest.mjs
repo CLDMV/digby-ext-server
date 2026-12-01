@@ -35,5 +35,9 @@ export default {
 	// The DNS wire codec lives in the wire extension (CLDMV/digby#42): the loader mounts and activates it
 	// BEFORE this one, and the root leaf's activate() reads self.wire (imported from @cldmv/rummage/runtime)
 	// and throws unless self.wire.decode is a function — a missing or unpublished wire surface fails the mount.
-	requires: ["@cldmv/digby-ext-wire"]
+	requires: ["@cldmv/digby-ext-wire"],
+	// The compiled views classifier (CLDMV/digby#63): views pushes its snapshot at the end of its compile tick,
+	// and nobody else may. The leaf is not in `public` — the entry is the package's mount segment then the leaf
+	// path (rummage docs/extension-host.md:330, the drive.scope form).
+	callers: { "server.snapshot.set": ["@cldmv/digby-ext-views"] }
 };

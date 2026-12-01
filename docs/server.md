@@ -13,7 +13,25 @@
 
 ## What it does
 
-TODO: describe the user-facing behaviour and where it shows up in the shell.
+The server half is where DNS answers are produced and where the views classifier is consulted (the query-time
+order is the server design's, G1 — nothing of it is built in slice 1). What slice 1 lands is the door the
+compiled views classifier arrives through: `server.snapshot.set`, granted to the views extension alone, and the
+internal pointer it fills.
+
+## The classifier snapshot (CLDMV/digby#63)
+
+- **`snapshot.set(kind, snapshot)`** (`src/api/server/snapshot/set.mjs`) stores `snapshot` as the current pointer
+  for `kind` and answers `{ ok: true, version }`; a second set replaces the pointer. `kind` is `"views"` — the
+  only kind the design defines (`BAD_KIND`, field `kind`, otherwise). The snapshot must be frozen, carry a
+  `classify` function and an integer `version` (`BAD_SNAPSHOT`, field `snapshot`, otherwise).
+- **The grant:** the manifest opens the leaf to `@cldmv/digby-ext-views` only —
+  `callers: { "server.snapshot.set": ["@cldmv/digby-ext-views"] }` (the entry form is the package's mount segment
+  then the leaf path, rummage `docs/extension-host.md:330`) — and the leaf is not in `public`. Every other
+  caller, extension or client, is refused `PERMISSION_DENIED` by the host before the leaf runs. The allow path is
+  proven in views' own composed suites; no suite composes a stand-in under either package.
+- **The pointer** lives in `src/lib/state.mjs` (`setCurrent` / `current` / `clearPointers`), server-internal:
+  no leaf publishes a getter, and the future query path reads `current(kind)` like the rest of the lib. The
+  pointer is cleared at `activate`, so a fresh boot fails closed until views pushes a classifier.
 
 ## The sectional layout
 

@@ -23,4 +23,12 @@ describe("rummage.manifest.mjs", () => {
 			expect(pkg.dependencies ?? {}, `manifest requires '${name}', which package.json 'dependencies' does not declare — the link left in node_modules hides it until a fresh install`).toHaveProperty(name);
 		}
 	});
+
+	it("opens snapshot.set only to the views extension, and nothing is public (CLDMV/digby#63)", () => {
+		// The §12.1 grant: the compiled classifier arrives only from @cldmv/digby-ext-views; the leaf path is the
+		// package's mount segment then the leaf path (extension-host.md:330, the drive.scope form). Nothing is
+		// public — the query path that will read the pointer is the server's own lib, never a published leaf.
+		expect(manifest.callers).toEqual({ "server.snapshot.set": ["@cldmv/digby-ext-views"] });
+		expect(manifest.public).toBeUndefined();
+	});
 });
