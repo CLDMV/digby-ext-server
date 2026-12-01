@@ -25,10 +25,13 @@ describe("rummage.manifest.mjs", () => {
 	});
 
 	it("opens snapshot.set only to the views extension, and nothing is public (CLDMV/digby#63)", () => {
-		// The §12.1 grant: the compiled classifier arrives only from @cldmv/digby-ext-views; the leaf path is the
-		// package's mount segment then the leaf path (extension-host.md:330, the drive.scope form). Nothing is
-		// public — the query path that will read the pointer is the server's own lib, never a published leaf.
-		expect(manifest.callers).toEqual({ "server.snapshot.set": ["@cldmv/digby-ext-views"] });
+		// The grant: the compiled classifier arrives only from @cldmv/digby-ext-views. The entry is relative to the
+		// package's OWN mount — the slug ("snapshot.set"), not the placement path: rummage resolves it as
+		// mountPathOf(ext) + "." + entry (extension-host.md:330, the drive.scope form — "drive.scope" sits on the
+		// registrant whose leaf is project.drive.scope). "server.snapshot.set" would open server.server.snapshot.set,
+		// a leaf that does not exist, and nothing refuses it at boot. Nothing is public — the query path that will
+		// read the pointer is the server's own lib, never a published leaf.
+		expect(manifest.callers).toEqual({ "snapshot.set": ["@cldmv/digby-ext-views"] });
 		expect(manifest.public).toBeUndefined();
 	});
 });

@@ -14,11 +14,12 @@
 
 /**
  * @fileoverview Slothlet leaf — exposed at `ext.<app>.server.snapshot.set` (CLDMV/digby#63 §12.1): the one door
- * the compiled views classifier arrives through. The manifest opens it to `@cldmv/digby-ext-views` alone
- * (`callers`) and it is not in `public` — every other caller, extension or client, is refused PERMISSION_DENIED
- * by the host before this code runs. The leaf validates the shape and stores the snapshot as the current pointer
- * for `kind` in `src/lib/state.mjs`; a second set replaces the pointer. There is no published getter: the server
- * reads the pointer through its lib's `current(kind)`.
+ * the compiled views classifier arrives through. The manifest opens it to `@cldmv/digby-ext-views` alone —
+ * `callers: { "snapshot.set": [...] }`, the entry relative to this package's OWN mount (the slug; rummage
+ * resolves it as mountPathOf(ext) + "." + entry) — and it is not in `public`: every other caller, extension or
+ * client, is refused PERMISSION_DENIED by the host before this code runs. The leaf validates the shape and
+ * stores the snapshot as the current pointer for `kind` in `src/lib/state.mjs`; a second set replaces the
+ * pointer. There is no published getter: the server reads the pointer through its lib's `current(kind)`.
  */
 
 import { answer } from "@cldmv/rummage/answer";

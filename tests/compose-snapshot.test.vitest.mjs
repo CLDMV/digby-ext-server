@@ -90,9 +90,9 @@ describe("server.snapshot.set (CLDMV/digby#63)", () => {
 
 	it("the pointer is cleared at activate — a re-enabled server starts empty", async () => {
 		await t.api.server.snapshot.set("views", snapshot(3));
-		// The ext-host's id for this package, from its own activation events: wire activates first (the manifest's
-		// requires), server last, so the activated id that is not wire's is this package's.
-		const id = t.hostEvents.filter((e) => e.event === "ext:activated").map((e) => e.payload?.id).find((x) => x && !/(^|\.)wire$/.test(x));
+		// The ext-host's id for this package, from its own activation events: match the server's own id — the slug
+		// ends in ".server" (or is bare "server") — so another composed package can never be cycled by mistake.
+		const id = t.hostEvents.filter((e) => e.event === "ext:activated").map((e) => e.payload?.id).find((x) => /(^|\.)server$/.test(x ?? ""));
 		expect(id, "the ext-host activated this package under an id").toBeTruthy();
 		// Off and on the way the extensions manager does it: the real activate() runs again, with its real context.
 		const off = await t.setEnabled(id, false);
