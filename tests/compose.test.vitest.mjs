@@ -1,12 +1,13 @@
 /**
+ *
  *	@Project: @cldmv/digby-ext-server
- *	@Filename: /tests/compose.test.vitest.mjs
- *	@Date: 2026-11-28T00:00:00-08:00
+ *	@Filename: tests/compose.test.vitest.mjs
+ *	@Date: 2026-11-28T00:21:30-08:00 (1795854090)
  *	@Author: Nate Corcoran <CLDMV>
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T00:00:00-08:00
+ *	@Last modified time: 2026-12-20T15:08:25-08:00 (1797808105)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *

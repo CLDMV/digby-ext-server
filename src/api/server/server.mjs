@@ -1,3 +1,18 @@
+/**
+ *
+ *	@Project: @cldmv/digby-ext-server
+ *	@Filename: src/api/server/server.mjs
+ *	@Date: 2026-10-31T21:58:48-07:00 (1793509128)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-20T15:08:24-08:00 (1797808104)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
 /*
  * @cldmv/digby-ext-server — the NODE half's root leaf. The ext-host mounts this package's
  * src/api tree at ext.<app>.server (filename-matches-folder flatten:
