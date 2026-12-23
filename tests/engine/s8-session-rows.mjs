@@ -44,6 +44,9 @@ async function drain(h, s, until_) {
 			continue;
 		}
 		await tick();
+		// a turn that has started 64 messages waits for its timer
+		s.clock.advance(0);
+		await tick();
 	}
 	return peak;
 }
@@ -83,12 +86,16 @@ row("8.3 200 queries in one chunk, the resolver held: 64 reach the engine, one m
 	await settle();
 	const afterChunk = { calls: h.calls.length, queries: s.counters().queries.tcp, list: s.session.size().list };
 	h.releaseOne();
+	await settle();
+	// an answer does not start more in the turn that has started 64: it waits for the next turn
+	const heldBack = s.counters().queries.tcp;
+	s.clock.advance(0);
 	await until(() => s.counters().queries.tcp === 65);
-	const afterOne = { calls: h.calls.length, queries: s.counters().queries.tcp };
+	const afterOne = { calls: h.calls.length, queries: s.counters().queries.tcp, heldBack };
 	const peak = await drain(h, s, () => s.far.count() === 200);
 	const ids = new Set(s.far.ids());
 	return { afterChunk, afterOne, peak, replies: s.far.count(), different: ids.size, oneEach: oneEach(s.far), queries: s.counters().queries.tcp, size: s.session.size().unanswered };
-}, { afterChunk: { calls: 64, queries: 64, list: 136 }, afterOne: { calls: 64, queries: 65 }, peak: 64, replies: 200, different: 200, oneEach: true, queries: 200, size: 0 });
+}, { afterChunk: { calls: 64, queries: 64, list: 136 }, afterOne: { calls: 64, queries: 65, heldBack: 64 }, peak: 64, replies: 200, different: 200, oneEach: true, queries: 200, size: 0 });
 
 row("8.4 200 queries for large answers in one chunk, a client that never reads: replies stop after the first write that returns false, and after drain they go on, none lost", async () => {
 	const s = await sessionEnv({ policy: OPEN, zones: bigZones(), peer: { hold: true } });
@@ -214,6 +221,66 @@ row("8.3 with the pipeline at 200 and 200 queries in one chunk: 64 start at once
 	await until(() => h.calls.length >= 199);
 	return { afterAnswer, queries: s.counters().queries.tcp };
 }, { afterAnswer: 63, queries: 200 });
+
+row("8.10 answers that settle at once, one after the other, do not start more than 64 in a turn", async () => {
+	let starts = 0;
+	const engine = { open: () => () => (starts++, Promise.resolve()) };
+	const s = await sessionEnv({ policy: OPEN, fake: engine });
+	s.far.send(many(1680, fast));
+	await until(() => starts >= 64);
+	await settle();
+	const first = starts;
+	const turns = [];
+	for (let i = 0; i < 100 && starts < 1680; i++) {
+		const before = starts;
+		s.clock.advance(0);
+		await settle(3);
+		turns.push(starts - before);
+	}
+	return { first, perTurn: Math.max(...turns), total: starts };
+}, { first: 64, perTurn: 64, total: 1680 });
+
+row("8.7 a partial message while the pipeline is full is not destroyed, and its time starts when reading starts again", async () => {
+	const h = held();
+	const s = await sessionEnv({ policy: { rrl: { rate: 0 }, tcp: { pipeline: 2 } }, misses: h.misses });
+	s.far.send(joined([framed({ id: 1, name: "slow.example.net." }), framed({ id: 2, name: "slow.example.net." }), [0x00, 0x30, 0x01]]));
+	await until(() => h.calls.length === 2);
+	await settle();
+	s.clock.advance(60_000);
+	await settle();
+	const whileFull = s.far.state.destroyed;
+	h.releaseAll();
+	await until(() => s.far.count() === 2);
+	await settle();
+	s.clock.advance(9999);
+	await settle();
+	const justBefore = s.far.state.destroyed;
+	s.clock.advance(1);
+	await until(() => s.far.state.destroyed);
+	return { whileFull, justBefore, destroyed: s.far.state.destroyed };
+}, { whileFull: false, justBefore: false, destroyed: true });
+
+row("8.7 a reply that fills the stream stops the idle time at once, also when the answer settles later", async () => {
+	let accept = null;
+	const engine = { open: ({ send }) => { accept = send; return () => undefined; } };
+	const s = await sessionEnv({ policy: OPEN, fake: engine, peer: { hold: true } });
+	s.far.send([0x00, 0x30, 0x01]);
+	await settle();
+	s.clock.advance(3000);
+	accept(wire.encode({ id: 5, flags: { qr: true, opcode: 0 }, rcode: 0, questions: [] }), null, null);
+	s.clock.advance(60_000);
+	await settle();
+	const whileFull = s.far.state.destroyed;
+	s.far.release();
+	await until(() => s.far.held() === 0);
+	await settle();
+	s.clock.advance(6999);
+	await settle();
+	const justBefore = s.far.state.destroyed;
+	s.clock.advance(1);
+	await until(() => s.far.state.destroyed);
+	return { whileFull, justBefore, destroyed: s.far.state.destroyed };
+}, { whileFull: false, justBefore: false, destroyed: true });
 
 row("P9 close() destroys the stream, drops the list and leaves nothing behind", async () => {
 	const h = held();
