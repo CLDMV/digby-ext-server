@@ -723,8 +723,8 @@ row("6.14 a hosted name with 5,000 A records asked 10 times, then a push with 5 
 	const bodies = env.engine.status().bodies;
 	env.snap.zones = indexOf([hosted("example.com.", { "big.example.com.": host("10.0.10.1", "10.0.10.2", "10.0.10.3", "10.0.10.4", "10.0.10.5") })]);
 	const after = await tcp.ask(bytesOf({ name: "big.example.com." }), from());
-	return { rcodes, encodes, oversize: c.oversize, fixed: bodies.fixed.entries, volatile: bodies.volatile.entries, after: [after.rcode, after.answers.length], rcode: c.rcode };
-}, { rcodes: Array(10).fill(2), encodes: 2, oversize: 1, fixed: 1, volatile: 0, after: [0, 5], rcode: { 2: 10 } });
+	return { rcodes, encodes, oversize: c.oversize, fixed: bodies.fixed.entries, volatile: bodies.volatile.entries, after: [after.rcode, after.answers.length], rcode: c.rcode, source: { ...c.source } };
+}, { rcodes: Array(10).fill(2), encodes: 2, oversize: 1, fixed: 1, volatile: 0, after: [0, 5], rcode: { 2: 10 }, source: { zone: 0, cache: 0, stale: 0, resolver: 0, none: 10 } });
 
 row("6.14 (7.3) an answer the codec cannot encode is SERVFAIL and a fault, once: the SERVFAIL body is stored where the answer's would have gone", async () => {
 	const broken = hosted("example.com.", { "bad.example.com.": { ent: false, delegation: false, glue: false, rrsets: { 16: { ttl: 300, records: [{ strings: ["x"] }] } } } });
@@ -953,6 +953,24 @@ row("6.11 a query that waits while a privacy change comes in starts again under 
 	return { rounds, rcode: last?.rcode ?? null, error: last?.opt ?? null, sent: t.sent.length, settled: waiting === undefined };
 }, { rounds: [[1, 0, 1, 0], [1, 0, 2, 0], [1, 0, 3, 0], [0, 1, null, null]], rcode: 2, error: [["error", 14]], sent: 1, settled: false });
 
+row("6.11 a snapshot that goes missing while a query waits: the query starts again and gets SERVFAIL 14, not the answer of the old zones", async () => {
+	const out = [];
+	for (const gone of ["views", "zones"]) {
+		const held = gate();
+		const env = await makeEnv({ misses: held.misses, policy: OPEN });
+		const t = env.udp();
+		t.raw(bytesOf({ name: "example.org.", edns: edns() }), from());
+		if (gone === "views") env.snap.views = null;
+		else env.snap.zones = null;
+		if (gone === "views") env.snap.zones = { ...env.snap.zones, strict: 5 };
+		held.release({ status: "failed", error: { code: 22 }, reason: "x", code: null, message: null, cached: null });
+		await tick();
+		const last = t.sent.length === 0 ? null : seen(wire.decode(t.sent[0].bytes));
+		out.push([gone, last?.rcode ?? null, last?.opt ?? null]);
+	}
+	return out;
+}, [["views", 2, [["error", 14]]], ["zones", 2, [["error", 14]]]]);
+
 row("6.7 something that throws inside the engine: a misses object that throws, one that rejects, a store that throws: SERVFAIL with the header only, a fault each time, nothing thrown out of receive", async () => {
 	const out = [];
 	const stores = { get() { throw new Error("store"); }, set() {}, drop() {}, size: () => ({ entries: 0, octets: 0 }) };
@@ -1050,7 +1068,22 @@ row("5 the listener is part of what a client is: the same address on two listene
 	return { out, asked };
 }, { out: [3, 3, 3, 3], asked: ["guest", "lan", "null", null] });
 
-row("6.6 close stops the misses, and cache.flush asks the misses first and then the cache", async () => {
+row("6.1 configure: the misses are given the new policy too", async () => {
+	const seenBy = [];
+	const misses = { ...countOpen("none"), fetch: () => new Promise(() => {}), configure: (policy) => seenBy.push(policy.pending.deadline) };
+	const env = await makeEnv({ misses, policy: OPEN });
+	env.engine.configure({ ...OPEN, pending: { deadline: 1234 } });
+	return seenBy;
+}, [1234]);
+
+row("6.13 over TCP nothing is limited: 20 broken queries from one network, rate 2, are all answered", async () => {
+	const env = await makeEnv({ policy: { rrl: { rate: 2, slip: 0 } } });
+	const t = env.tcp();
+	for (let i = 0; i < 20; i++) t.raw(bytesOf({ id: i, opcode: 4 }), { address: "203.0.113.5", port: 5 });
+	return { sent: t.sent.length, limited: env.counters().dropped.limited };
+}, { sent: 20, limited: 0 });
+
+row("6.6 close stops the misses, and cache.flush asks the misses and gives back both counts", async () => {
 	const order = [];
 	const misses = { ...countOpen("none"), fetch: () => new Promise(() => {}), flush: (what) => (order.push(["misses.flush", what]), { displaced: 3 }), close: () => order.push("misses.close") };
 	const env = await makeEnv({ misses, policy: OPEN });
