@@ -14,39 +14,67 @@
  */
 
 /**
- * @fileoverview The store for encoded authoritative answers (design section 7.2). Two kinds, each with its own octet
- * limit and its own oldest-use-first eviction, so a flood of invented names can't push out real ones.
+ * @fileoverview The store for encoded authoritative answers. Two kinds, `fixed` (names that exist in a zone) and
+ * `volatile` (everything else), each with its own octet limit and its own oldest-use-first eviction, so a flood of invented
+ * names can't push out real ones.
  */
 
 const DEFAULT_LIMIT = Object.freeze({ fixed: 33554432, volatile: 8388608 });
 
 /**
- * What a stored body counts for: its octets, an allowance per record and per key octet pair, and the objects around it.
+ * What a stored body counts for: its octets, 64 octets per record, 2 per character of the key, and 480 for the objects
+ * around them (the map entry, the entry itself, and the body's own offsets, counts, limit and error). The 480 is what a small
+ * body really takes beyond its octets, so a full store of small bodies stays near its limit.
  * @param {{ bytes: Uint8Array, records: { answers: number, authorities: number, additionals: number } }} body
  * @param {string} key
  * @returns {number}
  */
 export function bodySize(body, key) {
 	const { answers, authorities, additionals } = body.records;
-	return body.bytes.length + 64 * (answers + authorities + additionals) + 2 * key.length + 256;
+	return body.bytes.length + 64 * (answers + authorities + additionals) + 2 * key.length + 480;
+}
+
+/** The end of an empty ring: it points at itself both ways. */
+function makeRing() {
+	const end = { before: null, after: null };
+	end.before = end;
+	end.after = end;
+	return end;
+}
+
+/** Take an entry out of its ring. */
+function unlink(entry) {
+	entry.before.after = entry.after;
+	entry.after.before = entry.before;
+}
+
+/** Put an entry just before the end of the ring: the newest. */
+function append(end, entry) {
+	entry.before = end.before;
+	entry.after = end;
+	end.before.after = entry;
+	end.before = entry;
 }
 
 /**
  * Make a store.
  * @param {object} options
- * @param {object} options.stats - the counters of section 9.3
+ * @param {object} options.stats - the engine counters; `bodies.hit` and `bodies.miss` are used
  * @param {{ fixed?: number, volatile?: number }} [options.limit] - octets per kind
  * @returns {{ get: (key: string) => object | null, set: (key: string, body: object, keep: string) => void, drop: () => void, size: () => object }}
  */
 export function createBodies({ stats, limit } = {}) {
 	const max = { fixed: limit?.fixed ?? DEFAULT_LIMIT.fixed, volatile: limit?.volatile ?? DEFAULT_LIMIT.volatile };
-	// key -> { body, size }, in order of use: the first key is the oldest
+	// key -> { key, body, size, before, after }. The order of use is a ring through the entries, so a use relinks two
+	// entries and leaves the Map alone: end.after is the oldest and end.before the newest.
 	const maps = { fixed: new Map(), volatile: new Map() };
+	const ring = { fixed: makeRing(), volatile: makeRing() };
 	const total = { fixed: 0, volatile: 0 };
 	let dropped = false;
 
 	function remove(kind, key, entry) {
 		maps[kind].delete(key);
+		unlink(entry);
 		total[kind] -= entry.size;
 	}
 
@@ -65,9 +93,9 @@ export function createBodies({ stats, limit } = {}) {
 				stats.bodies.miss++;
 				return null;
 			}
-			// move it to the end: it was just used
-			maps[found.kind].delete(key);
-			maps[found.kind].set(key, found.entry);
+			// it was just used: make it the newest
+			unlink(found.entry);
+			append(ring[found.kind], found.entry);
 			stats.bodies.hit++;
 			return found.entry.body;
 		},
@@ -78,11 +106,13 @@ export function createBodies({ stats, limit } = {}) {
 			if (previous !== null) remove(previous.kind, key, previous.entry);
 			const size = bodySize(body, key);
 			if (size > max[keep]) return;
-			maps[keep].set(key, { body, size });
+			const added = { key, body, size, before: null, after: null };
+			maps[keep].set(key, added);
+			append(ring[keep], added);
 			total[keep] += size;
-			for (const oldest of maps[keep].keys()) {
-				if (total[keep] <= max[keep]) break;
-				remove(keep, oldest, maps[keep].get(oldest));
+			while (total[keep] > max[keep]) {
+				const oldest = ring[keep].after;
+				remove(keep, oldest.key, oldest);
 			}
 		},
 
@@ -90,6 +120,7 @@ export function createBodies({ stats, limit } = {}) {
 			dropped = true;
 			for (const kind of ["fixed", "volatile"]) {
 				maps[kind].clear();
+				ring[kind] = makeRing();
 				total[kind] = 0;
 			}
 		},

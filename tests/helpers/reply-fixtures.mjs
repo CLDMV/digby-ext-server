@@ -14,7 +14,7 @@
  */
 
 /**
- * @fileoverview Shared builders for the S2 engine suites: the counters literal of the design's section 9.3, queries,
+ * @fileoverview Shared builders for the S2 engine suites: the engine counters literal, queries,
  * results and a seeded random source. Imports the real codec helper, so every suite using it runs against the real wire.
  */
 
@@ -23,7 +23,7 @@ import { wire } from "./codec.mjs";
 export const TYPE = wire.constants.type();
 export const CLASS = wire.constants.class();
 
-/** The counters of section 9.3, written out. */
+/** The engine counters, written out. */
 export function zeroStats() {
 	return {
 		queries: { udp: 0, tcp: 0 },
@@ -67,7 +67,7 @@ export function soa(name, ttl = 300) {
 	};
 }
 
-/** A result in the shape of section 6.4. */
+/** A result as the zone lookup hands it over. */
 export function makeResult(over = {}) {
 	return {
 		rcode: 0,

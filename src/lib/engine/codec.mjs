@@ -47,7 +47,7 @@ let surface = null;
  */
 export function setWire(wire) {
 	if (wire === null || typeof wire !== "object") {
-		const err = new Error(`setWire: the wire surface must be an object, got ${wire === null ? "null" : typeof wire}`);
+		const err = new Error(`the wire surface must be an object, got ${wire === null ? "null" : typeof wire}`);
 		err.code = "BAD_WIRE";
 		throw err;
 	}
@@ -58,7 +58,7 @@ export function setWire(wire) {
 		if (typeof node !== "function") missing.push(path);
 	}
 	if (missing.length > 0) {
-		const err = new Error(`setWire: the wire surface is missing or mistyped: ${missing.join(", ")}`);
+		const err = new Error(`the wire surface is missing or mistyped: ${missing.join(", ")}`);
 		err.code = "BAD_WIRE";
 		err.field = missing[0];
 		throw err;

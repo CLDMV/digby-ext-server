@@ -17,7 +17,7 @@
  * @fileoverview S2 rows 2.15 to 2.18: the store for encoded authoritative answers.
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createBodies, bodySize } from "../../src/lib/engine/bodies.mjs";
 import { createReply } from "../../src/lib/engine/reply.mjs";
 import { wire } from "../helpers/codec.mjs";
@@ -114,7 +114,7 @@ describe("S2 bodies", () => {
 		for (let i = 0; i < 60; i++) answers.push(a("www.example.com.", `10.0.10.${i + 1}`));
 		const body = reply.body({ name: "www.example.com.", type: TYPE.A, class: CLASS.IN }, makeResult({ answers }));
 		const key = "default|1|1|0|1|www.example.com.";
-		expect(bodySize(body, key)).toBe(body.bytes.length + 64 * 60 + 2 * key.length + 256);
+		expect(bodySize(body, key)).toBe(body.bytes.length + 64 * 60 + 2 * key.length + 480);
 		const bodies = createBodies({ stats: zeroStats() });
 		bodies.set(key, body, "fixed");
 		expect(bodies.size().size).toBe(bodySize(body, key));
@@ -123,7 +123,7 @@ describe("S2 bodies", () => {
 
 	it("2.17 the allowance counts records in all three sections", () => {
 		const body = { ...fakeBody(100), records: { answers: 1, authorities: 2, additionals: 3 } };
-		expect(bodySize(body, "abc")).toBe(100 + 64 * 6 + 6 + 256);
+		expect(bodySize(body, "abc")).toBe(100 + 64 * 6 + 6 + 480);
 	});
 
 	it("2.17 a body larger than its limit is not stored", () => {
@@ -138,7 +138,7 @@ describe("S2 bodies", () => {
 	it("2.17 a body whose size equals the limit is stored; one octet over is not", () => {
 		const exact = fakeBody(97);
 		const size = bodySize(exact, "k1");
-		expect(size).toBe(97 + 64 + 4 + 256);
+		expect(size).toBe(97 + 64 + 4 + 480);
 		const bodies = createBodies({ stats: zeroStats(), limit: { fixed: size, volatile: size } });
 		bodies.set("k1", exact, "fixed");
 		expect(bodies.size().fixed).toEqual({ entries: 1, size });
@@ -179,5 +179,47 @@ describe("S2 bodies", () => {
 		bodies.set("v", fakeBody(80), "volatile");
 		expect(bodies.get("k")).toBeNull();
 		expect(bodies.size()).toMatchObject({ entries: 0, size: 0 });
+	});
+
+	it("2.17 a body over the limit is refused and pushes no other body out", () => {
+		const bodies = createBodies({ stats: zeroStats(), limit: { fixed: 1000, volatile: 1000 } });
+		const kept = fakeBody(100);
+		bodies.set("k", kept, "fixed");
+		bodies.set("big", fakeBody(2000), "fixed");
+		expect(bodies.get("k")).toBe(kept);
+		expect(bodies.size().entries).toBe(1);
+	});
+
+	it("2.16 using a body again and again changes no map: no key is deleted and set again", () => {
+		const bodies = createBodies({ stats: zeroStats() });
+		bodies.set("k", fakeBody(9), "fixed");
+		bodies.set("v", fakeBody(9), "volatile");
+		const removed = vi.spyOn(Map.prototype, "delete");
+		const added = vi.spyOn(Map.prototype, "set");
+		try {
+			for (let i = 0; i < 100; i++) {
+				bodies.get("k");
+				bodies.get("v");
+			}
+			expect(removed).not.toHaveBeenCalled();
+			expect(added).not.toHaveBeenCalled();
+		} finally {
+			removed.mockRestore();
+			added.mockRestore();
+		}
+	});
+
+	it("2.16 a body that is used again is the last to go, and one that is not is the first", () => {
+		const bodies = createBodies({ stats: zeroStats(), limit: { fixed: 3 * bodySize(fakeBody(100), "kN"), volatile: MIB } });
+		for (const key of ["k1", "k2", "k3"]) bodies.set(key, fakeBody(100), "fixed");
+		bodies.get("k1");
+		bodies.set("k4", fakeBody(100), "fixed");
+		expect(bodies.get("k2")).toBeNull();
+		expect(bodies.get("k1")).not.toBeNull();
+		expect(bodies.get("k3")).not.toBeNull();
+		expect(bodies.get("k4")).not.toBeNull();
+		bodies.set("k5", fakeBody(100), "fixed");
+		bodies.set("k6", fakeBody(100), "fixed");
+		expect(bodies.size().fixed.entries).toBe(3);
 	});
 });

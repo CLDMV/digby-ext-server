@@ -14,7 +14,7 @@
  */
 
 /**
- * @fileoverview Making and joining replies (design sections 7.2 to 7.5). A reply is a header the engine writes per
+ * @fileoverview Making and joining replies. A reply is a header the engine writes per
  * reply, a body (question and sections, no EDNS) that is encoded once and kept, and a tail (the OPT record) kept per
  * shape. Joining copies the stored octets and patches them; the codec is called only to make a body or a tail.
  */
@@ -27,9 +27,10 @@ const COOKIE_OCTETS = 24;
 
 /**
  * The room a body leaves for the biggest tail (OPT record, extended error, keepalive, cookie), so that body and tail still
- * fit the 65,535 octets of a TCP reply. A body over the rest is counted `oversize` like one the codec refuses.
+ * fit the 65,535 octets of a TCP reply. A body over the rest is counted `oversize` like one the codec refuses. The biggest
+ * tail is 51 octets plus the extended error text, so 128 leaves room for a text of 77 characters.
  */
-const TAIL_ROOM = 512;
+const TAIL_ROOM = 128;
 
 /**
  * Skip a name in encoded octets: labels to the zero octet, or a pointer.
@@ -114,7 +115,7 @@ function applyCase(out, query, nameEnd) {
  * Make the reply makers.
  * @param {object} options
  * @param {object} options.wire - the captured wire surface
- * @param {object} options.stats - the counters of section 9.3
+ * @param {object} options.stats - the engine counters; `oversize` and `truncated.size` are raised here
  * @returns {object} `body`, `tail`, `limit`, `join`, `error`
  */
 export function createReply({ wire, stats }) {
@@ -222,7 +223,7 @@ export function createReply({ wire, stats }) {
 		out.set(cookie, out.length - COOKIE_OCTETS);
 	}
 
-	function joinOf({ query, header, body, tail, cookie, flags = {}, ttl, limit }) {
+	function joinOf({ query, header, body, tail, cookie, flags, ttl, limit }) {
 		const bodyLength = body.bytes.length;
 		const tailLength = tail ? tail.length : 0;
 		const truncated = bodyLength + tailLength > limit;
@@ -268,7 +269,7 @@ export function createReply({ wire, stats }) {
 				}
 			}
 		}
-		putFlags(out, header.id, header.opcode, header.rd, flags, body.aa, truncated, body.rcode);
+		putFlags(out, header.id, header.opcode, header.rd, flags ?? {}, body.aa, truncated, body.rcode);
 		applyCase(out, query, body.nameEnd);
 		putCookie(out, tail, cookie);
 		if (truncated) stats.truncated.size++;

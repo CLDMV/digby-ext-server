@@ -15,7 +15,7 @@
 
 /**
  * @fileoverview S2 rows 2.1 to 2.13, 2.19 and 2.20: making stored bodies and OPT tails, joining them into replies and
- * writing error replies, all against the real codec and with the counters of section 9.3 written out.
+ * writing error replies, all against the real codec and with the engine counters written out.
  */
 
 import { describe, expect, it, vi } from "vitest";
@@ -155,13 +155,13 @@ describe("S2 reply: bodies and joining", () => {
 	it("a tail made with a cookie option needs a cookie of 24 octets, and the longest legal tail fits the room a body leaves", () => {
 		const { reply } = setup();
 		const body = reply.body(question, makeResult({ answers: [a(NAME, "10.0.10.20")] }));
-		const tail = reply.tail({ dnssec: true, cookie: true, keepalive: 100, error: { code: 14, text: "x".repeat(300) }, extended: 1, size: 1232 });
-		expect(tail.length).toBeLessThanOrEqual(512);
+		const tail = reply.tail({ dnssec: true, cookie: true, keepalive: 100, error: { code: 14, text: "x".repeat(77) }, extended: 1, size: 1232 });
+		expect(tail.length).toBe(128);
 		for (const bad of [null, COOKIE.subarray(0, 23), new Uint8Array(25)]) {
 			expect(() => join(reply, makeQuery(), body, { tail, cookie: bad })).toThrow(expect.objectContaining({ code: "BAD_COOKIE" }));
 			expect(() => reply.error({ query: makeQuery(), header: readHeader(makeQuery()), question, rcode: 2, flags, tail, cookie: bad })).toThrow(expect.objectContaining({ code: "BAD_COOKIE" }));
 		}
-		expect(() => reply.tail({ dnssec: false, cookie: false, keepalive: null, error: { code: 14, text: "x".repeat(600) }, extended: 0, size: 1232 })).toThrow(
+		expect(() => reply.tail({ dnssec: false, cookie: false, keepalive: null, error: { code: 14, text: "x".repeat(200) }, extended: 0, size: 1232 })).toThrow(
 			expect.objectContaining({ code: "TAIL_TOO_LARGE" })
 		);
 	});
@@ -279,7 +279,7 @@ describe("S2 reply: bodies and joining", () => {
 		expect(stats.truncated.size).toBe(1);
 	});
 
-	it("2.7 a client size of 100 is treated as 512, and the other limits of section 7.3", () => {
+	it("2.7 a client size of 100 is treated as 512, and the other limits", () => {
 		const { reply } = setup();
 		expect(reply.limit({ transport: "udp", client: 100, own: 1232 })).toBe(512);
 		expect(reply.limit({ transport: "udp", client: null, own: 1232 })).toBe(512);
@@ -450,11 +450,39 @@ describe("S2 reply: bodies and joining", () => {
 	it("a body that leaves no room for the biggest tail inside 65,535 octets is null and counts oversize; a smaller one is kept", () => {
 		const { reply, stats } = setup();
 		const many = (count) => Array.from({ length: count }, () => a(NAME, "10.0.10.20"));
-		const fits = reply.body(question, makeResult({ answers: many(4000) }));
-		expect(fits.bytes.length).toBeLessThan(65023);
+		const fits = reply.body(question, makeResult({ answers: many(4085) }));
+		expect(fits.bytes.length).toBe(65393);
 		expect(stats.oversize).toBe(0);
-		expect(reply.body(question, makeResult({ answers: many(4070) }))).toBeNull();
+		expect(reply.body(question, makeResult({ answers: many(4086) }))).toBeNull();
 		expect(stats.oversize).toBe(1);
+	});
+
+	/** A body of exactly this many octets: the question, then one record of rdata nobody decodes. */
+	function bodyOfLength(reply, length) {
+		const record = { name: NAME, type: 65280, class: CLASS.IN, ttl: 1, data: { data: new Uint8Array(length - 33 - 12) } };
+		return reply.body(question, makeResult({ answers: [record] }));
+	}
+
+	it("L1 a body of 65,407 octets just fits, and goes out whole over TCP with the longest tail; one octet more is null", () => {
+		const { reply, stats } = setup();
+		const body = bodyOfLength(reply, 65407);
+		expect(body.bytes.length).toBe(65407);
+		const tail = reply.tail({ dnssec: true, cookie: true, keepalive: 100, error: { code: 14, text: "x".repeat(77) }, extended: 1, size: 1232 });
+		const joined = join(reply, makeQuery(), body, { tail, cookie: COOKIE, limit: 65535 });
+		expect(joined.truncated).toBe(false);
+		expect(joined.bytes.length).toBe(65535);
+		expect(wire.decode(joined.bytes).additionals).toHaveLength(0);
+		expect(readHeader(joined.bytes).counts).toMatchObject({ answer: 1, additional: 1 });
+		expect(stats.oversize).toBe(0);
+		expect(bodyOfLength(reply, 65408)).toBeNull();
+		expect(stats.oversize).toBe(1);
+	});
+
+	it("L1 the longest error text that fits a tail is 77 characters; 78 is TAIL_TOO_LARGE", () => {
+		const { reply } = setup();
+		const shape = (length) => ({ dnssec: true, cookie: true, keepalive: 100, error: { code: 14, text: "x".repeat(length) }, extended: 1, size: 1232 });
+		expect(reply.tail(shape(77))).toHaveLength(128);
+		expect(() => reply.tail(shape(78))).toThrow(expect.objectContaining({ code: "TAIL_TOO_LARGE" }));
 	});
 
 	it("a body over 65,535 octets is null and counts oversize; another codec refusal is thrown", () => {
@@ -582,5 +610,91 @@ describe("S2 reply: error replies", () => {
 			const header = readHeader(reply.error(errorArgs(reply, extra)));
 			expect(header.aa).toBe(false);
 		}
+	});
+
+	it("2.4 an age past the TTL writes 0 in the octets of the reply", () => {
+		const { reply } = setup();
+		const body = reply.body(question, makeResult({ answers: [a(NAME, "10.0.10.20")] }));
+		expect(u32(join(reply, makeQuery(), body, { ttl: { age: 400 } }).bytes, body.ttls[0])).toBe(0);
+		expect(u32(join(reply, makeQuery(), body, { ttl: { age: 300 } }).bytes, body.ttls[0])).toBe(0);
+		expect(u32(join(reply, makeQuery(), body, { ttl: { age: 299 } }).bytes, body.ttls[0])).toBe(1);
+	});
+
+	it("2.13 an rcode over 15 leaves CD and the other flags alone, in a join and in an error reply", () => {
+		const { reply } = setup();
+		const body = reply.body(question, makeResult({ rcode: 16, aa: false }));
+		expect(readHeader(join(reply, makeQuery(), body).bytes)).toMatchObject({ rcode: 0, cd: false });
+		expect(readHeader(reply.error(errorArgs(reply, { rcode: 16 })))).toMatchObject({ rcode: 0, cd: false });
+	});
+
+	it("2.3 each field of a tail shape makes a tail of its own", () => {
+		const { reply } = setup();
+		const base = { dnssec: false, cookie: false, keepalive: null, error: { code: 14, text: "one" }, extended: 0, size: 1232 };
+		const shapes = [
+			base,
+			{ ...base, dnssec: true },
+			{ ...base, cookie: true },
+			{ ...base, keepalive: 0 },
+			{ ...base, keepalive: 9 },
+			{ ...base, error: null },
+			{ ...base, error: { code: 3, text: "one" } },
+			{ ...base, error: { code: 14, text: "two" } },
+			{ ...base, extended: 1 },
+			{ ...base, size: 4096 }
+		];
+		const tails = shapes.map((shape) => reply.tail(shape));
+		expect(new Set(tails.map((tail) => tail.join())).size).toBe(shapes.length);
+	});
+
+	it("2.10 a record with rdata of over 255 octets: the TTL of the next record is found", () => {
+		const { reply } = setup();
+		const big = { name: NAME, type: 65280, class: CLASS.IN, ttl: 1, data: { data: new Uint8Array(700) } };
+		const body = reply.body(question, makeResult({ answers: [big, a(NAME, "10.0.10.20", 77)] }));
+		expect(body.ttls.map((at) => u32(body.bytes, at))).toEqual([1, 77]);
+	});
+
+	it("2.9 a pointer question with octets after it is encoded, not copied", () => {
+		const encode = vi.fn(wire.encode);
+		const reply = createReply({ wire: { decode: wire.decode, encode, errors: wire.errors, constants: wire.constants }, stats: zeroStats() });
+		const query = makeQuery({ name: ".", edns: { udpSize: 1232, version: 0, dnssecOk: false, z: 0, options: [{ code: 12, length: 400 }] } });
+		const padded = new Uint8Array(query.length + 1);
+		padded.set(query.subarray(0, 12));
+		padded.set([0xc0, 4], 12);
+		padded.set(query.subarray(13), 14);
+		expect(wire.decode(padded).questions[0].name).toBe(".");
+		const bytes = reply.error({ query: padded, header: readHeader(padded), question: { ...question, name: "." }, rcode: 5, flags, tail: null, cookie: null });
+		expect(bytes.length).toBe(17);
+		expect(encode).toHaveBeenCalledTimes(1);
+	});
+
+	it("2.3 a body with 256 additional records and a tail has an ARCOUNT of 257", () => {
+		const { reply } = setup();
+		const body = reply.body(question, makeResult({ additionals: Array.from({ length: 256 }, () => a(NAME, "10.0.10.20")) }));
+		const tail = reply.tail({ dnssec: false, cookie: false, keepalive: null, error: null, extended: 0, size: 1232 });
+		expect(readHeader(join(reply, makeQuery(), body, { tail }).bytes).counts.additional).toBe(257);
+	});
+
+	it("2.11 the tail map and the question map are emptied at 1,024 entries, and the question map keeps the type apart", () => {
+		const encode = vi.fn(wire.encode);
+		const reply = createReply({ wire: { decode: wire.decode, encode, errors: wire.errors, constants: wire.constants }, stats: zeroStats() });
+		const first = reply.tail({ size: 512 });
+		for (let i = 1; i <= 1024; i++) reply.tail({ size: 512 + i });
+		expect(reply.tail({ size: 512 })).not.toBe(first);
+		const pointer = new Uint8Array([1, 2, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0xc0, 4, 0, 1, 0, 1]);
+		const err = (name, type = 1) => reply.error({ query: pointer, header: readHeader(pointer), question: { name, type, class: 1 }, rcode: 5, flags, tail: null, cookie: null });
+		expect(wire.decode(err("a.", 1)).questions[0].type).toBe(1);
+		expect(wire.decode(err("a.", 28)).questions[0].type).toBe(28);
+		for (let i = 0; i < 1024; i++) err(`n${i}.`);
+		encode.mockClear();
+		err("a.");
+		expect(encode).toHaveBeenCalledTimes(1);
+	});
+
+	it("L4 a join and an error reply accept flags of null", () => {
+		const { reply } = setup();
+		const body = reply.body(question, makeResult({ answers: [a(NAME, "10.0.10.20")] }));
+		const joined = join(reply, makeQuery(), body, { flags: null });
+		expect(readHeader(joined.bytes)).toMatchObject({ ra: false, ad: false, cd: false });
+		expect(readHeader(reply.error(errorArgs(reply, { flags: null })))).toMatchObject({ ra: false, ad: false, cd: false });
 	});
 });

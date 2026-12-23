@@ -86,6 +86,19 @@ describe("S2 codec capture", () => {
 		}
 	});
 
+	it("no refusal message names a function", () => {
+		for (const bad of [surface("encode"), null, 3]) {
+			let message = "";
+			try {
+				codec.setWire(bad);
+			} catch (err) {
+				message = err.message;
+			}
+			expect(message).not.toBe("");
+			expect(message).not.toContain("setWire");
+		}
+	});
+
 	it("a refused capture leaves the previous surface in place", () => {
 		const good = surface();
 		codec.setWire(good);
