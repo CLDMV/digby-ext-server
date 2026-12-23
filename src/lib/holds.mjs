@@ -106,9 +106,9 @@ const indexNow = () => withHolds(bare, open.values(), strict);
 /**
  * Take a hold (section 4.1). It marks the zone in a new index when that makes the zone more strictly held than it is, and raises
  * `strict` then. A hold that changes nothing only adds its number. A hold on a name the index doesn't have marks nothing and is
- * applied to the first index that has the zone; but the first hold on such a name still puts a copy of the index in place with
- * `strict` one higher, so that a query that was waiting for the zone can't send its old data after the save returned. Further holds
- * on that name change nothing.
+ * applied to the first index that has the zone; but it still puts a copy of the index in place with `strict` one higher, unless a hold
+ * at least as strict is open on that name already. A query from before the zone left may be waiting with its old data, and must not
+ * send it after the save returned.
  * @param {{ zone: string, activation: string, number: number, everyone: boolean }} args
  * @returns {void}
  * @throws {Error&{code: "BAD_HOLD"|"HOLD_ENDED", field: string}} a refusal of section 4.1; nothing is marked then
@@ -122,7 +122,8 @@ export function place(args) {
 	if (open.has(key)) refuse(`number ${number} is in use already`, "BAD_HOLD", "number");
 	if (remembered.has(key)) refuse(`the release of number ${number} came first`, "HOLD_ENDED", "number");
 	if (pushed !== null && pushed !== activation) refuse("a push from another activation has been accepted; no later push would name this hold", "HOLD_ENDED", "activation");
-	const first = ![...open.values()].some((other) => other.zone === zone);
+	// An open hold on the name that is at least as strict has raised `strict` for this already.
+	const first = ![...open.values()].some((other) => other.zone === zone && (other.everyone || !everyone));
 	open.set(key, { zone, everyone, activation, number });
 	if (bare === null) return;
 	const next = withHolds(bare, open.values(), strict + 1);

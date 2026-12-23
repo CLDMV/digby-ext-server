@@ -179,7 +179,7 @@ function countDisabled(index, key, hidden) {
 /**
  * Validate a zones container and build its index (section 4.3). The index has `strict` at 0, because it can't know the counter.
  * @param {object} container - `{ version, activation, zones, failed, disabled, older, settled }`, all frozen
- * @returns {{ version: number, strict: number, depth: number, zones: Map<string, object>, above: Map<string, "all"|"lan">, disabled: { at: Map<string, "all"|"lan">, above: Map<string, "all"|"lan"> }, count: { zones: number, disabled: number, failed: number } }}
+ * @returns {{ version: number, strict: number, older: object[], depth: number, zones: Map<string, object>, above: Map<string, "all"|"lan">, disabled: { at: Map<string, "all"|"lan">, above: Map<string, "all"|"lan"> }, count: { zones: number, disabled: number, failed: number } }}
  * @throws {Error&{code: "BAD_SNAPSHOT", field: "snapshot"}} the first problem found; nothing is built
  */
 export function buildIndex(container) {
