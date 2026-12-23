@@ -60,8 +60,9 @@ row("8.1 a query one octet at a time is answered; three in one chunk give three 
 	const first = s.far.ids();
 	s.far.send(joined([framed({ id: 2 }), framed({ id: 3 }), framed({ id: 4 })]));
 	await until(() => s.far.count() === 4);
-	return { first, all: s.far.ids(), oneEach: oneEach(s.far), writes: s.far.state.writes };
-}, { first: [1], all: [1, 2, 3, 4], oneEach: true, writes: 4 });
+	await settle();
+	return { first, all: s.far.ids(), oneEach: oneEach(s.far), writes: s.far.state.writes, timers: s.clock.pending() };
+}, { first: [1], all: [1, 2, 3, 4], oneEach: true, writes: 4, timers: 0 });
 
 row("8.2 a slow question, then a fast one: the fast answer goes first", async () => {
 	const h = held();
@@ -337,8 +338,6 @@ const ends = [
 		await until(() => s.far.count() === 64);
 		s.far.stream.destroy();
 		await until(() => s.far.state.closed);
-		s.clock.advance(0);
-		await settle();
 	}]
 ];
 for (const [title, act, peerOptions = {}] of ends) {
@@ -439,8 +438,10 @@ row("P5 send answers false once the stream is destroyed, and true when write() r
 	const reply = wire.encode({ id: 5, flags: { qr: true, opcode: 0 }, rcode: 0, questions: [] });
 	sends.push(accept(reply, null, null));
 	sends.push(accept(reply, null, null));
+	// a message the length prefix cannot hold is not sent
+	sends.push(accept(new Uint8Array(65_536), null, null));
 	s.far.stream.destroy();
 	await until(() => s.far.state.closed);
 	sends.push(accept(reply, null, null));
 	return { sends, writes: s.far.state.writes };
-}, { sends: [true, true, false], writes: 1 });
+}, { sends: [true, true, false, false], writes: 1 });
