@@ -38,7 +38,7 @@ describe("review: what separates two questions", () => {
 			const two = ask(env, { ...base, ...over });
 			expect(env.calls).toHaveLength(2);
 			env.calls[0].done(good("10.0.10.1"));
-			env.calls[1].done(good("10.0.10.2"));
+			env.calls[1].done(good("10.0.10.2", 60, over.name ?? NAME));
 			expect([addressOf(await one), addressOf(await two)]).toEqual(["10.0.10.1", "10.0.10.2"]);
 			expect([addressOf(await ask(env, base)), addressOf(await ask(env, { ...base, ...over }))]).toEqual(["10.0.10.1", "10.0.10.2"]);
 			expect(env.calls).toHaveLength(2);
@@ -55,7 +55,7 @@ describe("review: the body and the lifetime", () => {
 		const env = make();
 		const yes = await fill(env, { ...good(), authenticated: true });
 		expect(env.cache.body(yes.entry).ad).toBe(true);
-		const no = await fill(env, { ...good(), authenticated: "yes" }, { name: "b.example.net." });
+		const no = await fill(env, { ...good("10.0.10.7", 60, "b.example.net."), authenticated: "yes" }, { name: "b.example.net." });
 		expect(env.cache.body(no.entry).ad).toBe(false);
 	});
 	it("a lower TTL in the authority section counts for data too", async () => {

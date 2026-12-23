@@ -88,11 +88,11 @@ it("random: nobody gets another question's answer, and every counter, slot and t
 				if (calls.length > 0) {
 					const call = calls.splice(random(calls.length), 1)[0];
 					const kind = random(8);
-					const base = { who: call.who, isolated: call.isolated, kind, rcode: 0, answers: [a("n.example.net.", "10.0.10.7", 1 + random(90))], authorities: [], next: null };
+					const base = { who: call.who, isolated: call.isolated, kind, rcode: 0, answers: [a(JSON.parse(call.who).name, "10.0.10.7", 1 + random(90))], authorities: [], next: null };
 					if (kind < 3) call.done(base);
 					else if (kind === 3) call.done({ ...base, rcode: 3, answers: [], authorities: [SOA] });
 					else if (kind === 4) call.done({ ...base, rcode: 2 });
-					else if (kind === 5) call.done({ ...base, answers: Array.from({ length: 60 }, () => a("n.example.net.", "10.0.10.7", 40)) });
+					else if (kind === 5) call.done({ ...base, answers: Array.from({ length: 60 }, () => a(JSON.parse(call.who).name, "10.0.10.7", 40)) });
 					else if (kind === 6) call.done([null, 7, { rcode: 0 }][random(3)]);
 					else call.reject(Object.assign(new Error("x"), { code: ["timeout", "read-only", "bogus"][random(3)] }));
 				}

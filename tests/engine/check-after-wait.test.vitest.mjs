@@ -126,8 +126,8 @@ describe("cases no other row holds", () => {
 		const env = make();
 		const long = "x".repeat(999) + ".";
 		const many = (count) => ({ ...good(), answers: Array.from({ length: count }, () => a(long, "10.0.10.7", 60)) });
-		expect((await fill(env, many(880), outside)).status).toBe("ok");
-		expect((await fill(env, many(940), { ...outside, lan: true })).status).toBe("failed");
+		expect((await fill(env, many(880), { ...outside, name: long })).status).toBe("ok");
+		expect((await fill(env, many(940), { ...outside, lan: true, name: long })).status).toBe("failed");
 		expect(env.stats.fault).toBe(1);
 	});
 	it("5.35 a longer window while a query waits: the copy is sent at the failure", async () => {
