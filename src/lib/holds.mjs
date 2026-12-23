@@ -25,7 +25,7 @@
  * `place` and `release` refuse with a plain `Error` carrying `code` and `field`; the leaves turn that into rummage's `answer()`.
  */
 
-import { fold, isAbsolute } from "./engine/names.mjs";
+import { isFolded } from "./engine/names.mjs";
 import { heldDiffers, heldGrew, withHolds } from "./engine/holds.mjs";
 import { current, setCurrent } from "./state.mjs";
 
@@ -114,7 +114,7 @@ const indexNow = () => withHolds(bare, open.values(), strict);
 export function place(args) {
 	checkIdentity(args);
 	const { zone, activation, number, everyone } = args;
-	if (typeof zone !== "string" || zone !== fold(zone) || !isAbsolute(zone)) refuse("zone is a folded absolute name", "BAD_HOLD", "zone");
+	if (!isFolded(zone)) refuse("zone is a folded absolute name", "BAD_HOLD", "zone");
 	if (typeof everyone !== "boolean") refuse("everyone is a boolean", "BAD_HOLD", "everyone");
 	const key = keyOf(activation, number);
 	if (open.has(key)) refuse(`number ${number} is in use already`, "BAD_HOLD", "number");

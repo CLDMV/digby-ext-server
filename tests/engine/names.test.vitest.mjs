@@ -18,7 +18,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { fold, isAbsolute, labels, suffixes, wireLength } from "../../src/lib/engine/names.mjs";
+import { fold, isAbsolute, isFolded, labels, suffixes, wireLength } from "../../src/lib/engine/names.mjs";
 
 describe("suffixes (rows 1.1, 1.2)", () => {
 	it("gives the start offset of every label", () => {
@@ -68,5 +68,39 @@ describe("labels, fold and isAbsolute", () => {
 		expect(isAbsolute(".")).toBe(true);
 		expect(isAbsolute("example.com")).toBe(false);
 		expect(isAbsolute("example\\.")).toBe(false);
+	});
+});
+
+describe("odd input", () => {
+	it("reads an escape that isn't followed by three digits as two characters", () => {
+		expect(suffixes("\\06.x.")).toEqual([0, 4]);
+		expect(wireLength("\\06.x.")).toBe(3 + 2 + 1);
+	});
+
+	it("reads an escaped backslash and an escaped dot inside one label", () => {
+		expect(suffixes("a\\\\\\.b.")).toEqual([0]);
+		expect(labels("a\\\\\\.b.")).toBe(1);
+		expect(isAbsolute("a\\\\\\.")).toBe(false);
+		expect(isAbsolute("a\\\\.")).toBe(true);
+	});
+
+	it("gives an empty name no labels and no way to be absolute", () => {
+		expect(suffixes("")).toEqual([]);
+		expect(labels("")).toBe(0);
+		expect(isAbsolute("")).toBe(false);
+	});
+});
+
+describe("isFolded", () => {
+	it("accepts a folded absolute ASCII name, the root included", () => {
+		expect(isFolded("example.com.")).toBe(true);
+		expect(isFolded(".")).toBe(true);
+		expect(isFolded("a\\.b.example.")).toBe(true);
+	});
+
+	it("refuses capitals, a missing final dot, an empty label, a non-ASCII character and what isn't a string", () => {
+		for (const bad of ["Example.com.", "example.com", "a..example.", ".a.", "..", "", "\u00e9.example.", 7, undefined, null, Symbol("z")]) {
+			expect(isFolded(bad), String(bad)).toBe(false);
+		}
 	});
 });

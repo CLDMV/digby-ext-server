@@ -39,6 +39,8 @@ describe("buildIndex refuses a bad container with BAD_SNAPSHOT (rows 1.5, 1.12)"
 	const fwd = zone({ name: "example.net.", kind: "forward" });
 	const stub = zone({ name: "example.org.", kind: "stub" });
 	const f = (value) => Object.freeze(value);
+	const cycle = { zone: "a.example.com.", hidden: false };
+	cycle.self = cycle;
 	/** A container whose `zones` is exactly `map`. */
 	const withZones = (map) => raw({ zones: f(map) });
 	/** Each case: the problem the message must name, and the container. */
@@ -58,7 +60,7 @@ describe("buildIndex refuses a bad container with BAD_SNAPSHOT (rows 1.5, 1.12)"
 		"settled that isn't frozen": [/settled is not a frozen array/, () => raw({ settled: [] })],
 		"a key that isn't the folded zone": [/"other.com." is not the folded name/, () => withZones({ "other.com.": good })],
 		"a key with capitals": [/"Example.com." is not the folded name/, () => withZones({ "Example.com.": zone({ name: "Example.com." }) })],
-		"a key that isn't absolute": [/not an absolute name/, () => withZones({ "example.com": zone({ name: "example.com" }) })],
+		"a key that isn't absolute": [/not a folded absolute name/, () => withZones({ "example.com": zone({ name: "example.com" }) })],
 		"a snapshot that isn't an object": [/is not the folded name/, () => withZones({ "example.com.": "example.com." })],
 		"a snapshot that isn't frozen": [/not a frozen object/, () => withZones({ "example.com.": { ...good } })],
 		"a kind that isn't known": [/the kind "alias"/, () => withZones({ "example.com.": f({ ...good, kind: "alias" }) })],
@@ -82,6 +84,12 @@ describe("buildIndex refuses a bad container with BAD_SNAPSHOT (rows 1.5, 1.12)"
 		"a disabled zone named twice": [/twice/, () => raw({ disabled: f([f({ zone: "b.example.com.", hidden: false }), f({ zone: "b.example.com.", hidden: true })]) })],
 		"a failed name with capitals": [/"LAN.example.com." is not a folded absolute name/, () => raw({ failed: f([f({ zone: "LAN.example.com.", hidden: false })]) })],
 		"a disabled name with capitals": [/"LAN.example.com." is not a folded absolute name/, () => raw({ disabled: f([f({ zone: "LAN.example.com.", hidden: false })]) })],
+		"a failed name with an empty label": [/not a folded absolute name/, () => raw({ failed: f([f({ zone: "a..example.com.", hidden: false })]) })],
+		"a failed name with a non-ASCII character": [/not a folded absolute name/, () => raw({ failed: f([f({ zone: "\u00e9.example.com.", hidden: false })]) })],
+		"a failed entry whose zone is a symbol": [/not a folded absolute name/, () => raw({ failed: f([f({ zone: Symbol("z"), hidden: false })]) })],
+		"a failed entry that holds a cycle": [/not a frozen \{ zone, hidden \}/, () => raw({ failed: f([cycle]) })],
+		"a key with an empty label": [/not a folded absolute name/, () => withZones({ "a..example.com.": zone({ name: "a..example.com." }) })],
+		"a kind that is a BigInt": [/the kind 1/, () => withZones({ "example.com.": f({ ...good, kind: 1n }) })],
 		"a disabled name that isn't absolute": [/not a folded absolute name/, () => raw({ disabled: f([f({ zone: "lan.example.com", hidden: false })]) })],
 		"a failed entry that isn't frozen": [/not a frozen \{ zone, hidden \}/, () => raw({ failed: f([{ zone: "b.example.com.", hidden: false }]) })],
 		"a failed entry without hidden": [/hidden that is not a boolean/, () => raw({ failed: f([f({ zone: "b.example.com." })]) })],

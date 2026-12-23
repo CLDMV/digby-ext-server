@@ -32,13 +32,14 @@ export function fold(name) {
 /**
  * Walk a presentation name, one label at a time.
  * @param {string} name
- * @returns {{ starts: number[], octets: number, absolute: boolean }} each label's start offset, the octets the labels hold and whether the last character is an unescaped dot
+ * @returns {{ starts: number[], octets: number, absolute: boolean, empty: boolean }} each label's start offset, the octets the labels hold, whether the last character is an unescaped dot and whether any label is empty
  */
 function scan(name) {
 	const starts = [];
 	let octets = 0;
 	let label = 0;
 	let absolute = false;
+	let empty = false;
 	let i = 0;
 	if (name.length > 0) starts.push(0);
 	while (i < name.length) {
@@ -48,6 +49,7 @@ function scan(name) {
 			i += /^[0-9]{3}/.test(name.slice(i + 1, i + 4)) ? 4 : 2;
 			label++;
 		} else if (c === ".") {
+			if (label === 0 && name !== ".") empty = true;
 			absolute = true;
 			octets += label + 1;
 			label = 0;
@@ -59,7 +61,7 @@ function scan(name) {
 		}
 	}
 	if (!absolute && name.length > 0) octets += label + 1;
-	return { starts: name === "." ? [] : starts, octets: octets + 1, absolute };
+	return { starts: name === "." ? [] : starts, octets: octets + 1, absolute, empty };
 }
 
 /**
@@ -96,4 +98,17 @@ export function labels(name) {
  */
 export function isAbsolute(name) {
 	return name === "." || scan(name).absolute;
+}
+
+/**
+ * Whether `name` is a name the engine may key on: folded, pure ASCII (the codec's presentation form), absolute and without an empty
+ * label. The root counts.
+ * @param {unknown} name
+ * @returns {boolean}
+ */
+export function isFolded(name) {
+	if (typeof name !== "string" || name !== fold(name) || !/^[\x00-\x7f]*$/.test(name)) return false;
+	if (name === ".") return true;
+	const found = scan(name);
+	return found.absolute && !found.empty;
 }

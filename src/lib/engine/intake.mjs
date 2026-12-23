@@ -22,7 +22,7 @@
  * only its `zone` (the key check) and nothing else.
  */
 
-import { fold, isAbsolute, labels, suffixes } from "./names.mjs";
+import { fold, isFolded, labels, suffixes } from "./names.mjs";
 
 const KINDS = new Set(["primary", "secondary", "forward", "stub"]);
 
@@ -48,7 +48,25 @@ function refuse(message) {
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isPlain = (value) => isObject(value) && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
-const isFoldedName = (value) => typeof value === "string" && value === fold(value) && isAbsolute(value);
+
+/**
+ * A value for a message: a snapshot that is wrong can hold anything, and a message that throws would hide the refusal.
+ * @param {unknown} value
+ * @returns {string}
+ */
+function show(value) {
+	try {
+		const text = JSON.stringify(value);
+		if (text !== undefined) return text;
+	} catch {
+		// a cycle or a BigInt: fall through to String
+	}
+	try {
+		return String(value);
+	} catch {
+		return typeof value;
+	}
+}
 
 /**
  * Check one `failed` or `disabled` list: an array of frozen `{ zone, hidden }`, each zone a folded absolute name, once, in neither
@@ -63,8 +81,8 @@ function checkList(list, name, zones, other) {
 	if (!Array.isArray(list) || !Object.isFrozen(list)) refuse(`${name} is not a frozen array`);
 	const seen = new Set();
 	for (const entry of list) {
-		if (!isObject(entry) || !Object.isFrozen(entry)) refuse(`${name} holds an entry that is not a frozen { zone, hidden }, got ${JSON.stringify(entry)}`);
-		if (!isFoldedName(entry.zone)) refuse(`${name} entry "${entry.zone}" is not a folded absolute name`);
+		if (!isObject(entry) || !Object.isFrozen(entry)) refuse(`${name} holds an entry that is not a frozen { zone, hidden }, got ${show(entry)}`);
+		if (!isFolded(entry.zone)) refuse(`${name} entry ${show(entry.zone)} is not a folded absolute name`);
 		if (typeof entry.hidden !== "boolean") refuse(`${name} entry "${entry.zone}" has a hidden that is not a boolean`);
 		if (seen.has(entry.zone)) refuse(`${name} names "${entry.zone}" twice`);
 		if (Object.hasOwn(zones, entry.zone)) refuse(`${name} entry "${entry.zone}" is also in zones`);
@@ -75,14 +93,15 @@ function checkList(list, name, zones, other) {
 }
 
 /**
- * Validate one snapshot that wasn't seen before and prepare it.
+ * Validate one snapshot that wasn't seen before and prepare it. Only the snapshot itself is checked to be frozen: zones deep-freezes what it
+ * compiles, and walking all of it here would cost a pass over every record.
  * @param {string} key
  * @param {object} snapshot
  * @returns {{ key: string, disabled: boolean, hidden: boolean, prepared: object|null }}
  */
 function prepare(key, snapshot) {
 	if (!isObject(snapshot) || !Object.isFrozen(snapshot)) refuse(`the snapshot of "${key}" is not a frozen object`);
-	if (!KINDS.has(snapshot.kind)) refuse(`"${key}" has the kind ${JSON.stringify(snapshot.kind)}`);
+	if (!KINDS.has(snapshot.kind)) refuse(`"${key}" has the kind ${show(snapshot.kind)}`);
 	const effective = snapshot.visibility?.effective;
 	if (effective !== "all" && effective !== "private") refuse(`"${key}" has a visibility.effective that is not "all" or "private"`);
 	const hidden = effective === "private";
@@ -166,8 +185,8 @@ export function buildIndex(container) {
 	const lan = new Set();
 	const seenOlder = new Set();
 	for (const entry of older) {
-		if (!isObject(entry) || !Object.isFrozen(entry)) refuse(`older holds an entry that is not frozen, got ${JSON.stringify(entry)}`);
-		if (typeof entry.zone !== "string" || !Object.hasOwn(zones, entry.zone)) refuse(`older names "${entry.zone}", which is not in zones`);
+		if (!isObject(entry) || !Object.isFrozen(entry)) refuse(`older holds an entry that is not frozen, got ${show(entry)}`);
+		if (typeof entry.zone !== "string" || !Object.hasOwn(zones, entry.zone)) refuse(`older names ${show(entry.zone)}, which is not in zones`);
 		if (seenOlder.has(entry.zone)) refuse(`older names "${entry.zone}" twice`);
 		seenOlder.add(entry.zone);
 		if (typeof entry.lan !== "boolean") refuse(`older entry "${entry.zone}" has a lan that is not a boolean`);
@@ -182,7 +201,7 @@ export function buildIndex(container) {
 		// Of an unchanged snapshot, only `zone` is read: the key must still equal it.
 		const zone = isObject(snapshot) ? snapshot.zone : undefined;
 		if (typeof zone !== "string" || fold(zone) !== key) refuse(`the key "${key}" is not the folded name of its snapshot's zone`);
-		if (!isAbsolute(key)) refuse(`the key "${key}" is not an absolute name`);
+		if (!isFolded(key)) refuse(`the key "${key}" is not a folded absolute name`);
 		let entry = seen;
 		if (entry === undefined) {
 			// A snapshot that passed once isn't checked again, whatever else this push turns out to hold.

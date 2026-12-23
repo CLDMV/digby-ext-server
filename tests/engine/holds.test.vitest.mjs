@@ -178,6 +178,30 @@ describe("what ends a hold (row 1.21)", () => {
 	});
 });
 
+describe("a hold whose zone leaves and comes back", () => {
+	it("is re-applied, and strict goes up, when a later push brings the zone back", () => {
+		push();
+		place(hold(1));
+		push({ zones: [zone({ name: "example.com." })], version: 2 });
+		expect(current("zones").zones.has(LAN)).toBe(false);
+		expect(inspect().holds).toHaveLength(1);
+		const base = strict();
+		push({ version: 3 });
+		expect(held()).toBe("outside");
+		expect(strict()).toBe(base + 1);
+	});
+
+	it("is ended by a release even when the zone has left, and the index stays the same object", () => {
+		push();
+		place(hold(1));
+		push({ zones: [zone({ name: "example.com." })], version: 2 });
+		const index = current("zones");
+		release({ activation: "A", number: 1 });
+		expect(inspect().holds).toEqual([]);
+		expect(current("zones")).toBe(index);
+	});
+});
+
 describe("a hold that is refused or ended first (rows 1.23, 1.27)", () => {
 	it("a release that came first refuses the hold with HOLD_ENDED on number, and a new number is taken (row 1.23)", () => {
 		push();
@@ -206,6 +230,8 @@ describe("a hold that is refused or ended first (rows 1.23, 1.27)", () => {
 			[{ zone: undefined }, "zone"],
 			[{ zone: "LAN.example.com." }, "zone"],
 			[{ zone: "lan.example.com" }, "zone"],
+			[{ zone: "a..example.com." }, "zone"],
+			[{ zone: "\u00e9.example.com." }, "zone"],
 			[{ activation: "" }, "activation"],
 			[{ activation: 7 }, "activation"],
 			[{ number: 1.5 }, "number"],
