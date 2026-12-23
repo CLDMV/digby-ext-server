@@ -278,7 +278,7 @@ describe("3.31 2,000 random zones and queries against a slow, literal RFC 1034 4
 		expect(good().wrong.slice(0, 3)).toEqual([]);
 		expect(good().cases).toBe(WORLDS * QUERIES * 2);
 	});
-	it("the generator doesn't repeat itself within the draws used, and the run says how many different cases it made", () => {
+	it("more than nine in ten of the cases drawn are different, and the run says how many", () => {
 		console.info(`RANDOM CASES ${good().distinct} different of ${good().cases}`);
 		expect(good().distinct / good().cases).toBeGreaterThan(0.9);
 	});
