@@ -553,6 +553,18 @@ row("6.6 send returns false for a waiting query: the promise settles, dropped.se
 	return { isPromise, early, calls: t.calls(), send: env.counters().dropped.send };
 }, { isPromise: true, early: 0, calls: 1, send: 1 });
 
+row("6.6 close: nothing more is answered, and a waiting query that ends after it sends nothing", async () => {
+	const held = gate();
+	const env = await makeEnv({ policy: OPEN, misses: held.misses });
+	const t = env.udp();
+	const waiting = t.raw(bytesOf({ name: "example.org." }), from());
+	env.engine.close();
+	held.release();
+	await waiting;
+	const afterClose = t.raw(WWW(), from());
+	return { sent: t.sent.length, afterClose };
+}, { sent: 0, afterClose: undefined });
+
 // ---- 6.7 classify fails ----
 
 row("6.7 classify throws, answers null, answers no view, or gives a view that is not text: SERVFAIL and a fault each time, and nothing is remembered", async () => {
