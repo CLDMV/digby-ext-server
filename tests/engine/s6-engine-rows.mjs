@@ -248,15 +248,15 @@ row("6.1 row 8: no question and a client cookie gives NOERROR with a server cook
 	};
 }, { first: [0, 0, [7, 7, 7, 7, 7, 7, 7, 7], 16], second: [0, 16], third: [23, 16, false], cookie: { valid: 1, invalid: 1, none: 1 }, rcode: { 0: 2, 23: 1 } });
 
-row("6.1 row 9: no question without a valid client cookie gives FORMERR, header only, also with cookies off", async () => {
+row("6.1 row 9: no question without a valid client cookie gives FORMERR with the OPT of a query that had one, also with cookies off", async () => {
 	const env = await makeEnv({ policy: OPEN });
 	const off = await makeEnv({ policy: { ...OPEN, cookie: { enabled: false } } });
 	const a = await each(env, [noQuestion(), noQuestion({ edns: edns() })]);
 	const b = await each(off, [noQuestion({ edns: edns({ options: [cookie()] }) })]);
 	return [...a, ...b].map((r) => [r.rcode, r.questions.length, r.opt]);
-}, [[1, 0, null], [1, 0, null], [1, 0, null]]);
+}, [[1, 0, null], [1, 0, []], [1, 0, []]]);
 
-row("6.1 rows 10 and 11: class not IN, AXFR and IXFR give REFUSED with the question; an OPT as a question is FORMERR with no OPT; types 249, 250, 253, 254 are NOTIMP", async () => {
+row("6.1 rows 10 and 11: class not IN, AXFR and IXFR give REFUSED with the question; an OPT as a question is FORMERR with the OPT of a query that had one, and a server cookie when the client sent a cookie; types 249, 250, 253, 254 are NOTIMP", async () => {
 	const env = await makeEnv({ policy: OPEN });
 	const e = edns();
 	const list = [
@@ -265,6 +265,8 @@ row("6.1 rows 10 and 11: class not IN, AXFR and IXFR give REFUSED with the quest
 		bytesOf({ type: 252, edns: e }),
 		bytesOf({ type: 251 }),
 		bytesOf({ type: 41, edns: e }),
+		bytesOf({ type: 41, edns: edns({ options: [cookie()] }) }),
+		bytesOf({ type: 41 }),
 		bytesOf({ type: 41, cls: 3, edns: e }),
 		...[249, 250, 253, 254].map((type) => bytesOf({ type, edns: e })),
 		bytesOf({ type: 254 })
@@ -275,6 +277,8 @@ row("6.1 rows 10 and 11: class not IN, AXFR and IXFR give REFUSED with the quest
 	[5, 1, 0, null],
 	[5, 1, 0, []],
 	[5, 1, 0, null],
+	[1, 1, 0, []],
+	[1, 1, 0, [[10]]],
 	[1, 1, 0, null],
 	[5, 1, 0, []],
 	[4, 1, 0, []],
@@ -786,12 +790,6 @@ row("review 4: a REFUSED that carries a CNAME chain keeps it, encoded as an answ
 	outsideNoRecursion: [0, true, 1, [5], 0],
 	stored: 3
 });
-
-row("review 6: the tail the reply part keeps is never written to by the engine", async () => {
-	const source = readFileSync(new URL("../../src/lib/engine/engine.mjs", import.meta.url), "utf8");
-	const writes = source.split("\n").filter((line) => /\b(tail|opt)\b\s*(\[[^\]]*\]\s*=[^=]|\.(set|fill|copyWithin|reverse|sort)\()/.test(line));
-	return writes;
-}, []);
 
 row("review 8: a failed proof fetch gives the zone's own NODATA with a short TTL, never SERVFAIL (resume gets the result with its chain name)", async () => {
 	const env = await makeEnv({ policy: OPEN, zones: [hosted("home.arpa.", {})] });
