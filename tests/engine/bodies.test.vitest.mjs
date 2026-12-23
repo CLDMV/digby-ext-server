@@ -75,7 +75,7 @@ describe("S2 bodies", () => {
 		expect(bodies.size().fixed.entries).toBe(0);
 	});
 
-	it("2.16 volatile filled past 8 MiB with 100,000 random names stays under its limit, oldest use first out; a fixed entry stays", () => {
+	it("2.16 volatile filled past 8 MiB with 100,000 distinct names stays under its limit, oldest use first out; a fixed entry stays", () => {
 		const bodies = createBodies({ stats: zeroStats() });
 		const pinned = fakeBody(100);
 		bodies.set("pinned", pinned, "fixed");

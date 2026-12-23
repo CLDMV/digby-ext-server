@@ -38,12 +38,13 @@ const TAIL_ROOM = 512;
  * @returns {number} the offset after the name
  */
 function skipName(bytes, at) {
-	for (;;) {
+	while (at < bytes.length) {
 		const len = bytes[at];
 		if (len === 0) return at + 1;
 		if ((len & 0xc0) === 0xc0) return at + 2;
 		at += len + 1;
 	}
+	return bytes.length;
 }
 
 /**
@@ -152,7 +153,7 @@ export function createReply({ wire, stats }) {
 		const count = result.answers.length + result.authorities.length + result.additionals.length;
 		const ttls = new Array(count);
 		let at = questionEnd;
-		for (let i = 0; i < count; i++) {
+		for (let i = 0; i < count && at < bytes.length; i++) {
 			at = skipName(bytes, at);
 			ttls[i] = at + 4;
 			at += 10 + ((bytes[at + 8] << 8) | bytes[at + 9]);
@@ -166,12 +167,16 @@ export function createReply({ wire, stats }) {
 			rcode: result.rcode,
 			aa: result.aa,
 			ad: result.ad,
-			error: result.error,
-			limit: result.limit,
+			error: result.error && { ...result.error },
+			limit: { ...result.limit },
 			source: result.source
 		};
 	}
 
+	/**
+	 * The tail for one shape, kept: the same array comes back for the same shape. Hand that array, not a copy of it, to
+	 * `join` and `error`; a copy is not known to hold a cookie option.
+	 */
 	function tailOf({ dnssec, cookie, keepalive, error, extended, size }) {
 		extended ??= 0;
 		// NUL between the fields, so no text can run one field into the next

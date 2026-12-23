@@ -355,6 +355,27 @@ describe("S2 reply: bodies and joining", () => {
 		expect(decoded.answers[0].name).toBe(NAME);
 	});
 
+	it("2.1 the body keeps its own copy of the error and the limit", () => {
+		const { reply } = setup();
+		const result = makeResult({ rcode: 2, error: { code: 14, text: "no snapshot" }, limit: { kind: "error", name: "." } });
+		const body = reply.body(question, result);
+		result.error.code = 0;
+		result.error.text = "changed";
+		result.limit.kind = "answer";
+		expect(body.error).toEqual({ code: 14, text: "no snapshot" });
+		expect(body.limit).toEqual({ kind: "error", name: "." });
+		expect(reply.body(question, makeResult({ error: null })).error).toBeNull();
+	});
+
+	it("2.2 a query that is only a name, with no type or class, still gets its case copied", () => {
+		const { reply } = setup();
+		const body = reply.body({ name: "www.", type: TYPE.A, class: CLASS.IN }, makeResult({ answers: [a("www.", "10.0.10.20")] }));
+		const query = new Uint8Array([0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 3, 0x57, 0x57, 0x57, 0]);
+		const decoded = wire.decode(join(reply, query, body).bytes);
+		expect(decoded.questions[0].name).toBe("WWW.");
+		expect(decoded.answers[0].name).toBe("WWW.");
+	});
+
 	it("2.10 500 random record sets: the TTL offsets match a decode of the same octets", () => {
 		const { reply } = setup();
 		const rand = seeded(20261222);
