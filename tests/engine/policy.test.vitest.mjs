@@ -135,6 +135,11 @@ describe("a policy with keys (row 4.12)", () => {
 		expect(failure(JSON.parse('{"__proto__": {"x": 1}}')).field).toBe("__proto__");
 	});
 
+	it("refuses a key whose name holds a dot, so it cannot slip past as a nested one", () => {
+		expect(failure({ "rrl.rate": 5 }).field).toBe("rrl.rate");
+		expect(failure({ tcp: { "limit.source": 0 } }).field).toBe("tcp.limit.source");
+	});
+
 	it("refuses a section that is not an object, and a leaf given as an object", () => {
 		expect(failure({ rrl: 5 }).field).toBe("rrl");
 		expect(failure({ tcp: { limit: [] } }).field).toBe("tcp.limit");

@@ -183,6 +183,18 @@ describe("the bucket count (row 4.11)", () => {
 	});
 });
 
+describe("a clock that steps back", () => {
+	it("does not take tokens away", () => {
+		const clock = createClock({ now: 10000 });
+		const limiter = createLimiter({ clock, policy: readPolicy({ rrl: { rate: 5, slip: 2 } }) });
+		const args = { address: ADDRESS, limit: ANSWER, internal: false, cookie: "none", transport: "udp" };
+		limiter.take(args);
+		clock.advance(-5000);
+		// 4 left after the first reply: 4 more pass if the step back cost nothing.
+		expect([1, 2, 3, 4].map(() => limiter.take(args))).toEqual(["pass", "pass", "pass", "pass"]);
+	});
+});
+
 describe("configure", () => {
 	it("applies a new rate to the next query", () => {
 		const { limiter, take } = make();

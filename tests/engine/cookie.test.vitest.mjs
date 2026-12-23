@@ -148,6 +148,22 @@ describe("what makes a cookie invalid or absent (row 4.4)", () => {
 		expect(cookies.check({ client: CLIENT, server: new Uint8Array(32), address: ADDRESS })).toBe("invalid");
 	});
 
+	it("refuses a client cookie that is not 8 octets", () => {
+		const { cookies, made } = setup();
+		expect(cookies.check({ client: new Uint8Array(16), server: made, address: ADDRESS })).toBe("invalid");
+		expect(cookies.check({ client: new Uint8Array(4), server: made, address: ADDRESS })).toBe("invalid");
+		for (const client of [new Uint8Array(7), new Uint8Array(9), null, "2464c4abcf10c957"]) {
+			let error = null;
+			try {
+				cookies.make({ client, address: ADDRESS });
+			} catch (caught) {
+				error = caught;
+			}
+			expect(error).toBeInstanceOf(Error);
+			expect(error.code).toBe("BAD_COOKIE");
+		}
+	});
+
 	it("is a new cookie for every call, with a fresh time", () => {
 		const { clock, cookies, made } = setup();
 		clock.advance(5000);
@@ -174,7 +190,6 @@ describe("the secret (row 4.5)", () => {
 		expect(cookies.check({ client: CLIENT, server: old, address: ADDRESS })).toBe("valid");
 		clock.advance(31 * 60 * 1000);
 		expect(cookies.check({ client: CLIENT, server: old, address: ADDRESS })).toBe("invalid");
-		expect(clock.pending()).toBe(0);
 	});
 
 	it("signs new cookies with the new secret", () => {

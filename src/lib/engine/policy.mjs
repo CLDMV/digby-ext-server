@@ -128,6 +128,7 @@ export const defaults = deepFreeze(base);
 function checkKeys(value, prefix) {
 	for (const [name, inner] of Object.entries(value)) {
 		const path = prefix + name;
+		if (name.includes(".")) throw bad(path, "is not a policy key");
 		if (known.has(path)) continue;
 		const isSection = [...known].some((key) => key.startsWith(path + "."));
 		if (!isSection) throw bad(path, "is not a policy key");

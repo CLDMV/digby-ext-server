@@ -69,6 +69,7 @@ export function createCookies({ random, clock }) {
 	return {
 		check({ client, server, address }) {
 			if (!client || !server) return "none";
+			if (client.length !== 8) return "invalid";
 			const now = secrets();
 			if (server.length !== 16 || server[0] !== 1 || server[1] !== 0 || server[2] !== 0 || server[3] !== 0) return "invalid";
 			const stamp = ((server[4] << 24) | (server[5] << 16) | (server[6] << 8) | server[7]) >>> 0;
@@ -88,6 +89,9 @@ export function createCookies({ random, clock }) {
 		},
 
 		make({ client, address }) {
+			if (!(client instanceof Uint8Array) || client.length !== 8) {
+				throw Object.assign(new Error("cookie: the client cookie must be 8 octets"), { code: "BAD_COOKIE", field: "client" });
+			}
 			const now = secrets();
 			const out = new Uint8Array(16);
 			const stamp = now >>> 0;
