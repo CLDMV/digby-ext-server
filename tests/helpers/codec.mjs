@@ -30,8 +30,8 @@ const slothlet = (await import(createRequire(req.resolve("@cldmv/rummage/package
 const api = await slothlet({ base: path.join(wireRoot, "src", "api"), mode: "eager" });
 
 // A stand-in answers rdata.encode with text; the real codec answers wire bytes (an A's address is four octets).
-const probe = api.wire.rdata.encode(api.wire.constants.type().A, { address: "192.0.2.1" });
-if (!(probe instanceof Uint8Array) || probe.length !== 4 || probe[0] !== 192 || probe[3] !== 1) {
+const probe = api.wire.rdata.encode(api.wire.constants.type().A, { address: "10.0.10.1" });
+if (!(probe instanceof Uint8Array) || probe.length !== 4 || probe[0] !== 10 || probe[3] !== 1) {
 	throw new Error(`codec helper: the captured surface is not the wire codec (rdata.encode answered ${probe})`);
 }
 setWire(api.wire);

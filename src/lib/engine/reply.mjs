@@ -189,6 +189,11 @@ export function createReply({ wire, stats }) {
 			edns: { udpSize: size, version: 0, dnssecOk: Boolean(dnssec), z: 0, options }
 		});
 		tail = bytes.slice(12);
+		if (tail.length > TAIL_ROOM) {
+			const err = new Error(`a tail is ${tail.length} octets, more than the ${TAIL_ROOM} a body leaves room for`);
+			err.code = "TAIL_TOO_LARGE";
+			throw err;
+		}
 		if (cookie) cookieTails.add(tail);
 		if (tails.size >= MAP_LIMIT) tails.clear();
 		tails.set(key, tail);
@@ -199,6 +204,17 @@ export function createReply({ wire, stats }) {
 		if (transport === "tcp") return 65535;
 		if (client === null || client === undefined) return 512;
 		return Math.min(Math.max(512, client), own);
+	}
+
+	/** Write the cookie into a reply's copy of a tail made with a cookie option. */
+	function putCookie(out, tail, cookie) {
+		if (!tail || !cookieTails.has(tail)) return;
+		if (!cookie || cookie.length !== COOKIE_OCTETS) {
+			const err = new Error(`a tail with a cookie option needs a cookie of ${COOKIE_OCTETS} octets`);
+			err.code = "BAD_COOKIE";
+			throw err;
+		}
+		out.set(cookie, out.length - COOKIE_OCTETS);
 	}
 
 	function joinOf({ query, header, body, tail, cookie, flags = {}, ttl, limit }) {
@@ -250,7 +266,7 @@ export function createReply({ wire, stats }) {
 		}
 		putFlags(out, header.id, header.opcode, header.rd, flags, body.aa, truncated, body.rcode);
 		applyCase(out, query, body.nameEnd);
-		if (cookie && tail && cookieTails.has(tail)) out.set(cookie, out.length - COOKIE_OCTETS);
+		putCookie(out, tail, cookie);
 		return { bytes: out, truncated };
 	}
 
@@ -283,7 +299,7 @@ export function createReply({ wire, stats }) {
 		out.set(octets, 12);
 		if (tail) out.set(tail, 12 + octets.length);
 		putFlags(out, header.id, header.opcode, header.rd, f, false, Boolean(tc), rcode);
-		if (cookie && tail && cookieTails.has(tail)) out.set(cookie, out.length - COOKIE_OCTETS);
+		putCookie(out, tail, cookie);
 		return out;
 	}
 

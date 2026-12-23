@@ -138,6 +138,34 @@ describe("S2 reply: bodies and joining", () => {
 		expect(wire.decode(two.bytes).edns.options[0].server).toEqual(other.subarray(8));
 	});
 
+	it("2.3 joining a tail onto a body that has additional records adds to ARCOUNT", () => {
+		const { reply } = setup();
+		const body = reply.body(question, makeResult({ answers: [a(NAME, "10.0.10.20")], additionals: [a("ns1.example.com.", "10.0.10.2"), a("ns2.example.com.", "10.0.10.3")] }));
+		const tail = reply.tail({ dnssec: false, cookie: false, keepalive: null, error: null, extended: 0, size: 1232 });
+		const joined = join(reply, makeQuery(), body, { tail });
+		expect(readHeader(joined.bytes).counts.additional).toBe(3);
+		const decoded = wire.decode(joined.bytes);
+		expect(decoded.additionals).toHaveLength(2);
+		expect(decoded.edns.udpSize).toBe(1232);
+		const cut = join(reply, makeQuery(), body, { tail, limit: body.bytes.length });
+		expect(cut.truncated).toBe(true);
+		expect(readHeader(cut.bytes).counts).toEqual({ question: 1, answer: 0, authority: 0, additional: 1 });
+	});
+
+	it("a tail made with a cookie option needs a cookie of 24 octets, and the longest legal tail fits the room a body leaves", () => {
+		const { reply } = setup();
+		const body = reply.body(question, makeResult({ answers: [a(NAME, "10.0.10.20")] }));
+		const tail = reply.tail({ dnssec: true, cookie: true, keepalive: 100, error: { code: 14, text: "x".repeat(300) }, extended: 1, size: 1232 });
+		expect(tail.length).toBeLessThanOrEqual(512);
+		for (const bad of [null, COOKIE.subarray(0, 23), new Uint8Array(25)]) {
+			expect(() => join(reply, makeQuery(), body, { tail, cookie: bad })).toThrow(expect.objectContaining({ code: "BAD_COOKIE" }));
+			expect(() => reply.error({ query: makeQuery(), header: readHeader(makeQuery()), question, rcode: 2, flags, tail, cookie: bad })).toThrow(expect.objectContaining({ code: "BAD_COOKIE" }));
+		}
+		expect(() => reply.tail({ dnssec: false, cookie: false, keepalive: null, error: { code: 14, text: "x".repeat(600) }, extended: 0, size: 1232 })).toThrow(
+			expect.objectContaining({ code: "TAIL_TOO_LARGE" })
+		);
+	});
+
 	it("2.4 a body stored with ttl 300: age 100 gives 200 on every record, SOA included; age 400 gives 0; fixed 30 gives 30", () => {
 		const { reply } = setup();
 		const body = reply.body(
@@ -460,6 +488,13 @@ describe("S2 reply: error replies", () => {
 		const bytes = reply.error(errorArgs(reply, { rcode: 16, tail }));
 		expect(readHeader(bytes).rcode).toBe(0);
 		expect(wire.decode(bytes).rcode).toBe(16);
+	});
+
+	it("2.9 a query whose name leaves no room for type and class has its question encoded instead", () => {
+		const { reply } = setup();
+		const query = new Uint8Array([0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 3, 0x77, 0x77, 0x77, 0]);
+		const bytes = reply.error({ query, header: readHeader(query), question, rcode: 5, flags, tail: null, cookie: null });
+		expect(wire.decode(bytes).questions).toEqual([question]);
 	});
 
 	it("2.11 an error reply twice never calls wire.encode; a question with a pointer encodes once and then not again", () => {
