@@ -63,7 +63,6 @@ describe("S5 5.28: the limit of one entry", () => {
 
 	it("5.28 over the limit with an older expired copy: the stale copy, no new call for stale.retry, then one", async () => {
 		const env = make();
-		await fill(env, good(), { ...outside, type: TYPE.TXT, answers: undefined });
 		await fill(env, { ...good(), answers: [{ name: NAME, type: TYPE.TXT, class: CLASS.IN, ttl: 60, data: { strings: [new Uint8Array(3)] } }] }, { ...outside, type: TYPE.TXT, name: NAME });
 		env.clock.advance(61_000);
 		const pending = ask(env, { ...outside, type: TYPE.TXT });

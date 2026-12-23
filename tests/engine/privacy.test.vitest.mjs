@@ -85,21 +85,19 @@ describe("S5 5.24: the entry and what address says (clause 1, clause 11)", () =>
 				if (scenario.nothing) expect(same.n).toBe(0);
 				else expect(same.n).toBeGreaterThan(0);
 				// the second hit with that index doesn't ask address again
-				if (state === "fresh" || state === "failure") {
-					const asked = same.n;
-					await ask(env, { ...outside, address: same, zones });
-					expect(same.n).toBe(asked);
-				}
+				const asked = same.n;
+				await ask(env, { ...outside, address: same, zones });
+				expect(same.n).toBe(asked);
 				const base = env.calls.length;
 				// something else
 				const other = counted(scenario.other);
 				const two = ask(env, { ...outside, address: other, zones: {} });
 				if (scenario.nothing) {
-					// always the entry, and address isn't asked; an expired one is refreshed by a call as for anybody
-					expect(env.calls).toHaveLength(state === "expired" ? base + 1 : base);
+					// always the entry, and address isn't asked: no new call in any state (an expired one has its retry time from the check above)
+					const result = await two;
+					expect(env.calls).toHaveLength(base);
 					expect(other.n).toBe(0);
-					env.miss.close();
-					await two;
+					expect(result.status).toBe(state === "fresh" ? "ok" : state === "failure" ? "failed" : "stale");
 					return;
 				}
 				expect(env.calls).toHaveLength(base + 1);
