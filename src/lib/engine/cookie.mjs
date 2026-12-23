@@ -38,7 +38,7 @@ const MAX_AHEAD = 5 * 60;
  */
 export function createCookies({ random, clock }) {
 	let current = null; // { key, since }
-	let previous = null; // { key, until }
+	let previous = null; // { key }
 
 	const newKey = () => {
 		const key = random(16);
@@ -51,10 +51,11 @@ export function createCookies({ random, clock }) {
 		const now = Math.floor(clock.wall());
 		if (current === null) current = { key: newKey(), since: now };
 		else if (Math.abs(now - current.since) >= SECRET_LIFE) {
-			previous = { key: current.key, until: now + PREVIOUS_LIFE };
+			previous = { key: current.key };
 			current = { key: newKey(), since: now };
 		}
-		if (previous !== null && now > previous.until) previous = null;
+		// Measured from the replacement time either way, so a clock stepped back does not keep the old secret for up to 25 hours.
+		if (previous !== null && Math.abs(now - current.since) > PREVIOUS_LIFE) previous = null;
 		return now;
 	};
 
