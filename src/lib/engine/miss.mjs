@@ -239,7 +239,9 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 		}
 		call.place = false;
 		if (outcome.abort) call.controller.abort();
-		const detail = { asked: call.asked.size > 0 ? [...call.asked.values()] : null, zones: call.zones, address: call.address };
+		// null: asked nothing. An empty list: asked too much to note, which `cache.check` takes for no other zones.
+		const asked = call.overflow || call.asked.size > 0 ? [...call.asked.values()] : null;
+		const detail = { asked, zones: call.zones, address: call.address };
 		let entry = null;
 		if (outcome.answer !== undefined) {
 			try {
@@ -382,9 +384,10 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 	 *
 	 * A call is owned by the query that starts it: `stop` and `address` of a joined call are the starter's, which is sound
 	 * because the key carries the view, the LAN flag and the route that decide what they return, and because a query joins
-	 * only a call that has the same `strict`, so the zones are the same generation. `dnssec` and the client fields are not
-	 * part of the first signature of 8.2 and belong there: the call needs the DO and CD bits, and the limits need the
-	 * client's address and whether it is internal.
+	 * only a call that has the same `strict`. The zones can still differ: an ordinary edit gives a new index and leaves
+	 * `strict` as it is. So the caller must ask `cache.check` with its own zones after EVERY `fetch`, before it uses the
+	 * entry. `dnssec` and the client fields are not part of the first signature of 8.2 and belong there: the call needs the
+	 * DO and CD bits, and the limits need the client's address and whether it is internal.
 	 * @param {object} args
 	 * @param {string} args.key - the cache key (section 8.1)
 	 * @param {{ name: string, type: number, class: number }} args.question - the name folded

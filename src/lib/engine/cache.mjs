@@ -20,6 +20,8 @@
  *
  * An entry may remember what `address` told its call (`asked`, with the zones index it was last checked against, `checked`).
  * It is used only for a query whose own zones still say exactly the same: otherwise it does not exist for that query.
+ * `asked` is null for a call that asked nothing, and an empty list for one that asked too much to note: that answer holds
+ * only under the very zones index its call began with.
  */
 
 import { fold, suffixes } from "./names.mjs";
@@ -276,6 +278,8 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		if (entry.asked === null) return true;
 		const { zones, address } = context;
 		if (zones !== undefined && entry.checked === zones) return true;
+		// asked too much to note: nobody can compare it, so it holds for no other zones
+		if (entry.asked.length === 0) return false;
 		if (typeof address !== "function") return false;
 		for (const line of entry.asked) {
 			let said;
