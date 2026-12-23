@@ -73,6 +73,7 @@ describe("buildIndex refuses a bad container with BAD_SNAPSHOT (rows 1.5, 1.12)"
 		"an enabled primary without variants": [/variants\.all\.nodes/, () => withZones({ "example.com.": f({ ...good, variants: undefined }) })],
 		"an enabled primary without its apex node": [/variants\.all\.nodes/, () => withZones({ "example.com.": f({ ...good, variants: f({ all: f({ nodes: f({}) }) }) }) })],
 		"an enabled primary whose soa ttl isn't an integer": [/soa ttl or minimum/, () => withZones({ "example.com.": f({ ...good, soa: f({ ...good.soa, ttl: undefined }) }) })],
+		"an enabled primary whose soa minimum isn't an integer": [/soa ttl or minimum/, () => withZones({ "example.com.": f({ ...good, soa: f({ ...good.soa, records: f([f({ ...good.soa.records[0], minimum: "300" })]) }) }) })],
 		"an enabled forward without forward.to": [/forward\.to/, () => withZones({ "example.net.": f({ ...fwd, forward: f({}) }) })],
 		"an enabled stub without stub.primaries": [/stub\.primaries/, () => withZones({ "example.org.": f({ ...stub, stub: f({}) }) })],
 		"a forward with views that is neither * nor an array": [/views/, () => withZones({ "example.net.": f({ ...fwd, views: "lan" }) })],

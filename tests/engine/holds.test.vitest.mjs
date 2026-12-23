@@ -214,6 +214,18 @@ describe("a hold that is refused or ended first (rows 1.23, 1.27)", () => {
 		expect(held()).toBe("outside");
 	});
 
+	it("a repeated release counts as the newest when the oldest is dropped (row 1.23)", () => {
+		push();
+		release({ activation: "A", number: 1 });
+		release({ activation: "A", number: 2 });
+		release({ activation: "A", number: 1 });
+		for (let number = 3; number <= 1001; number++) release({ activation: "A", number });
+		const numbers = inspect().remembered.map((entry) => entry.number);
+		expect(numbers).toHaveLength(1000);
+		expect(numbers).toContain(1);
+		expect(numbers).not.toContain(2);
+	});
+
 	it("remembers the last 1,000 unknown releases (row 1.23)", () => {
 		push();
 		for (let number = 1; number <= 1001; number++) release({ activation: "A", number });
@@ -358,7 +370,10 @@ describe("strict (row 1.25)", () => {
 	it("goes up when a forward zone's view list changes", () => {
 		const forward = (views) => container({ zones: [zone({ name: LAN, kind: "forward", views })] });
 		expect(rise(forward("*"), forward(["lan"]))).toBe(1);
+		expect(rise(forward(["lan"]), forward(["lan", "tailnet"]))).toBe(1);
+		expect(rise(forward(["lan", "tailnet"]), forward(["lan"]))).toBe(1);
 		expect(rise(forward(["lan", "tailnet"]), forward(["tailnet", "lan"]))).toBe(0);
+		expect(rise(forward(["lan"]), forward("*"))).toBe(1);
 	});
 
 	it("goes up when a zone's kind changes", () => {

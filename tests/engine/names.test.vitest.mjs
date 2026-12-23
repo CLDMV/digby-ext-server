@@ -18,7 +18,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { fold, isAbsolute, isFolded, labels, suffixes, wireLength } from "../../src/lib/engine/names.mjs";
+import { fold, isFolded, labels, suffixes, wireLength } from "../../src/lib/engine/names.mjs";
 
 describe("suffixes (rows 1.1, 1.2)", () => {
 	it("gives the start offset of every label", () => {
@@ -51,7 +51,7 @@ describe("wireLength (row 1.3)", () => {
 	});
 });
 
-describe("labels, fold and isAbsolute", () => {
+describe("labels and fold", () => {
 	it("counts labels, the root having none", () => {
 		expect(labels("www.example.com.")).toBe(3);
 		expect(labels("a\\.b.")).toBe(1);
@@ -61,13 +61,6 @@ describe("labels, fold and isAbsolute", () => {
 	it("folds exactly A-Z", () => {
 		expect(fold("WWW.Example.COM.")).toBe("www.example.com.");
 		expect(fold("\\065.")).toBe("\\065.");
-	});
-
-	it("knows an absolute name by its unescaped final dot", () => {
-		expect(isAbsolute("example.com.")).toBe(true);
-		expect(isAbsolute(".")).toBe(true);
-		expect(isAbsolute("example.com")).toBe(false);
-		expect(isAbsolute("example\\.")).toBe(false);
 	});
 });
 
@@ -80,14 +73,14 @@ describe("odd input", () => {
 	it("reads an escaped backslash and an escaped dot inside one label", () => {
 		expect(suffixes("a\\\\\\.b.")).toEqual([0]);
 		expect(labels("a\\\\\\.b.")).toBe(1);
-		expect(isAbsolute("a\\\\\\.")).toBe(false);
-		expect(isAbsolute("a\\\\.")).toBe(true);
+		expect(isFolded("a\\\\\\.")).toBe(false);
+		expect(isFolded("a\\\\.")).toBe(true);
 	});
 
 	it("gives an empty name no labels and no way to be absolute", () => {
 		expect(suffixes("")).toEqual([]);
 		expect(labels("")).toBe(0);
-		expect(isAbsolute("")).toBe(false);
+		expect(isFolded("")).toBe(false);
 	});
 });
 
@@ -99,7 +92,7 @@ describe("isFolded", () => {
 	});
 
 	it("refuses capitals, a missing final dot, an empty label, a non-ASCII character and what isn't a string", () => {
-		for (const bad of ["Example.com.", "example.com", "a..example.", ".a.", "..", "", "\u00e9.example.", 7, undefined, null, Symbol("z")]) {
+		for (const bad of ["Example.com.", "example.com", "example\\.", "a..example.", ".a.", "..", "", "\u00e9.example.", 7, undefined, null, Symbol("z")]) {
 			expect(isFolded(bad), String(bad)).toBe(false);
 		}
 	});

@@ -92,15 +92,6 @@ export function labels(name) {
 }
 
 /**
- * Whether `name` ends in an unescaped dot (the root counts).
- * @param {string} name
- * @returns {boolean}
- */
-export function isAbsolute(name) {
-	return name === "." || scan(name).absolute;
-}
-
-/**
  * Whether `name` is a name the engine may key on: folded, pure ASCII (the codec's presentation form), absolute and without an empty
  * label. The root counts.
  * @param {unknown} name
