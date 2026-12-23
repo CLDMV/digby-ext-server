@@ -37,61 +37,83 @@ const raw = (changes, base = container({ zones: [zone({ name: "example.com." })]
 describe("buildIndex refuses a bad container with BAD_SNAPSHOT (rows 1.5, 1.12)", () => {
 	const good = zone({ name: "example.com." });
 	const fwd = zone({ name: "example.net.", kind: "forward" });
+	const stub = zone({ name: "example.org.", kind: "stub" });
+	const f = (value) => Object.freeze(value);
+	/** A container whose `zones` is exactly `map`. */
+	const withZones = (map) => raw({ zones: f(map) });
+	/** Each case: the problem the message must name, and the container. */
 	const cases = {
-		"a container that isn't frozen": () => ({ ...container({ zones: [good] }) }),
-		"a version that isn't an integer": () => raw({ version: "1" }),
-		"an empty activation": () => raw({ activation: "" }),
-		"zones that isn't frozen": () => raw({ zones: { "example.com.": good } }),
-		"zones that is an array": () => raw({ zones: Object.freeze([good]) }),
-		"failed missing": () => raw({ failed: undefined }),
-		"disabled missing": () => raw({ disabled: undefined }),
-		"older missing": () => raw({ older: undefined }),
-		"settled missing": () => raw({ settled: undefined }),
-		"failed that isn't frozen": () => raw({ failed: [] }),
-		"a key that isn't the folded zone": () => raw({ zones: Object.freeze({ "other.com.": good }) }),
-		"a key with capitals": () => raw({ zones: Object.freeze({ "Example.com.": zone({ name: "Example.com." }) }) }),
-		"a snapshot that isn't frozen": () => raw({ zones: Object.freeze({ "example.com.": { ...good } }) }),
-		"a kind that isn't known": () => raw({ zones: Object.freeze({ "example.com.": Object.freeze({ ...good, kind: "alias" }) }) }),
-		"an enabled primary without soa.records[0]": () => raw({ zones: Object.freeze({ "example.com.": Object.freeze({ ...good, soa: Object.freeze({ ttl: 1, records: Object.freeze([]) }) }) }) }),
-		"an enabled primary with a serial that isn't an integer": () => raw({ zones: Object.freeze({ "example.com.": Object.freeze({ ...good, serial: "7" }) }) }),
-		"an enabled primary without its apex node": () => raw({ zones: Object.freeze({ "example.com.": Object.freeze({ ...good, variants: Object.freeze({ all: Object.freeze({ nodes: Object.freeze({}) }) }) }) }) }),
-		"an enabled forward without forward.to": () => raw({ zones: Object.freeze({ "example.net.": Object.freeze({ ...fwd, forward: Object.freeze({}) }) }) }),
-		"an enabled stub without stub.primaries": () => raw({ zones: Object.freeze({ "example.net.": Object.freeze({ ...zone({ name: "example.net.", kind: "stub" }), stub: Object.freeze({}) }) }) }),
-		"a forward with views that is neither * nor an array": () => raw({ zones: Object.freeze({ "example.net.": Object.freeze({ ...fwd, views: "lan" }) }) }),
-		"a visibility.effective that isn't all or private": () => raw({ zones: Object.freeze({ "example.com.": Object.freeze({ ...good, visibility: Object.freeze({ effective: "some" }) }) }) }),
-		"a failed zone that is also in zones": () => raw({ failed: Object.freeze([Object.freeze({ zone: "example.com.", hidden: false })]) }),
-		"a disabled zone that is also in zones": () => raw({ disabled: Object.freeze([Object.freeze({ zone: "example.com.", hidden: false })]) }),
-		"a zone in both failed and disabled": () => raw({ failed: Object.freeze([Object.freeze({ zone: "b.example.com.", hidden: false })]), disabled: Object.freeze([Object.freeze({ zone: "b.example.com.", hidden: false })]) }),
-		"a failed zone named twice": () => raw({ failed: Object.freeze([Object.freeze({ zone: "b.example.com.", hidden: false }), Object.freeze({ zone: "b.example.com.", hidden: true })]) }),
-		"a failed name with capitals": () => raw({ failed: Object.freeze([Object.freeze({ zone: "LAN.example.com.", hidden: false })]) }),
-		"a disabled name that isn't absolute": () => raw({ disabled: Object.freeze([Object.freeze({ zone: "lan.example.com", hidden: false })]) }),
-		"a failed entry without hidden": () => raw({ failed: Object.freeze([Object.freeze({ zone: "b.example.com." })]) }),
-		"a failed entry whose hidden isn't a boolean": () => raw({ failed: Object.freeze([Object.freeze({ zone: "b.example.com.", hidden: 1 })]) }),
-		"a plain string as an entry": () => raw({ failed: Object.freeze(["b.example.com."]) }),
-		"an older entry without lan": () => raw({ older: Object.freeze([Object.freeze({ zone: "example.com." })]) }),
-		"an older entry with lan: \"yes\"": () => raw({ older: Object.freeze([Object.freeze({ zone: "example.com.", lan: "yes" })]) }),
-		"an older zone named twice": () => raw({ older: Object.freeze([Object.freeze({ zone: "example.com.", lan: true }), Object.freeze({ zone: "example.com.", lan: false })]) }),
-		"an older zone that isn't in zones": () => raw({ older: Object.freeze([Object.freeze({ zone: "other.com.", lan: true })]) }),
-		"settled with something that isn't an integer": () => raw({ settled: Object.freeze([1, "2"]) })
+		"a container that isn't frozen": [/container is not a frozen object/, () => ({ ...container({ zones: [good] }) })],
+		"a version that isn't an integer": [/version/, () => raw({ version: "1" })],
+		"an empty activation": [/activation/, () => raw({ activation: "" })],
+		"an activation that isn't a string": [/activation/, () => raw({ activation: 7 })],
+		"zones that isn't frozen": [/zones is not a frozen plain object/, () => raw({ zones: { "example.com.": good } })],
+		"zones that is an array": [/zones is not a frozen plain object/, () => raw({ zones: f([good]) })],
+		"failed missing": [/failed is not a frozen array/, () => raw({ failed: undefined })],
+		"disabled missing": [/disabled is not a frozen array/, () => raw({ disabled: undefined })],
+		"older missing": [/older is not a frozen array/, () => raw({ older: undefined })],
+		"settled missing": [/settled is not a frozen array/, () => raw({ settled: undefined })],
+		"failed that isn't frozen": [/failed is not a frozen array/, () => raw({ failed: [] })],
+		"older that isn't frozen": [/older is not a frozen array/, () => raw({ older: [] })],
+		"settled that isn't frozen": [/settled is not a frozen array/, () => raw({ settled: [] })],
+		"a key that isn't the folded zone": [/"other.com." is not the folded name/, () => withZones({ "other.com.": good })],
+		"a key with capitals": [/"Example.com." is not the folded name/, () => withZones({ "Example.com.": zone({ name: "Example.com." }) })],
+		"a key that isn't absolute": [/not an absolute name/, () => withZones({ "example.com": zone({ name: "example.com" }) })],
+		"a snapshot that isn't an object": [/is not the folded name/, () => withZones({ "example.com.": "example.com." })],
+		"a snapshot that isn't frozen": [/not a frozen object/, () => withZones({ "example.com.": { ...good } })],
+		"a kind that isn't known": [/the kind "alias"/, () => withZones({ "example.com.": f({ ...good, kind: "alias" }) })],
+		"a visibility.effective that isn't all or private": [/visibility\.effective/, () => withZones({ "example.com.": f({ ...good, visibility: f({ effective: "some" }) }) })],
+		"a disabled snapshot with a kind that isn't known": [/the kind "alias"/, () => withZones({ "example.com.": f({ ...zone({ name: "example.com.", disabled: true }), kind: "alias" }) })],
+		"a disabled snapshot without visibility.effective": [/visibility\.effective/, () => withZones({ "example.com.": f({ ...zone({ name: "example.com.", disabled: true }), visibility: f({}) }) })],
+		"an enabled primary without soa": [/no soa\.records\[0\]/, () => withZones({ "example.com.": f({ ...good, soa: undefined }) })],
+		"an enabled primary without soa.records[0]": [/no soa\.records\[0\]/, () => withZones({ "example.com.": f({ ...good, soa: f({ ttl: 1, records: f([]) }) }) })],
+		"an enabled primary with a serial that isn't an integer": [/serial/, () => withZones({ "example.com.": f({ ...good, serial: "7" }) })],
+		"an enabled primary without variants": [/variants\.all\.nodes/, () => withZones({ "example.com.": f({ ...good, variants: undefined }) })],
+		"an enabled primary without its apex node": [/variants\.all\.nodes/, () => withZones({ "example.com.": f({ ...good, variants: f({ all: f({ nodes: f({}) }) }) }) })],
+		"an enabled primary whose soa ttl isn't an integer": [/soa ttl or minimum/, () => withZones({ "example.com.": f({ ...good, soa: f({ ...good.soa, ttl: undefined }) }) })],
+		"an enabled forward without forward.to": [/forward\.to/, () => withZones({ "example.net.": f({ ...fwd, forward: f({}) }) })],
+		"an enabled stub without stub.primaries": [/stub\.primaries/, () => withZones({ "example.org.": f({ ...stub, stub: f({}) }) })],
+		"a forward with views that is neither * nor an array": [/views/, () => withZones({ "example.net.": f({ ...fwd, views: "lan" }) })],
+		"a stub with views that is neither * nor an array": [/views/, () => withZones({ "example.org.": f({ ...stub, views: undefined }) })],
+		"a failed zone that is also in zones": [/also in zones/, () => raw({ failed: f([f({ zone: "example.com.", hidden: false })]) })],
+		"a disabled zone that is also in zones": [/also in zones/, () => raw({ disabled: f([f({ zone: "example.com.", hidden: false })]) })],
+		"a zone in both failed and disabled": [/also in the other list/, () => raw({ failed: f([f({ zone: "b.example.com.", hidden: false })]), disabled: f([f({ zone: "b.example.com.", hidden: false })]) })],
+		"a failed zone named twice": [/twice/, () => raw({ failed: f([f({ zone: "b.example.com.", hidden: false }), f({ zone: "b.example.com.", hidden: true })]) })],
+		"a disabled zone named twice": [/twice/, () => raw({ disabled: f([f({ zone: "b.example.com.", hidden: false }), f({ zone: "b.example.com.", hidden: true })]) })],
+		"a failed name with capitals": [/"LAN.example.com." is not a folded absolute name/, () => raw({ failed: f([f({ zone: "LAN.example.com.", hidden: false })]) })],
+		"a disabled name with capitals": [/"LAN.example.com." is not a folded absolute name/, () => raw({ disabled: f([f({ zone: "LAN.example.com.", hidden: false })]) })],
+		"a disabled name that isn't absolute": [/not a folded absolute name/, () => raw({ disabled: f([f({ zone: "lan.example.com", hidden: false })]) })],
+		"a failed entry that isn't frozen": [/not a frozen \{ zone, hidden \}/, () => raw({ failed: f([{ zone: "b.example.com.", hidden: false }]) })],
+		"a failed entry without hidden": [/hidden that is not a boolean/, () => raw({ failed: f([f({ zone: "b.example.com." })]) })],
+		"a failed entry whose hidden isn't a boolean": [/hidden that is not a boolean/, () => raw({ failed: f([f({ zone: "b.example.com.", hidden: 1 })]) })],
+		"a disabled entry without hidden": [/hidden that is not a boolean/, () => raw({ disabled: f([f({ zone: "b.example.com." })]) })],
+		"a plain string as a failed entry": [/not a frozen \{ zone, hidden \}/, () => raw({ failed: f(["b.example.com."]) })],
+		"a plain string as a disabled entry": [/not a frozen \{ zone, hidden \}/, () => raw({ disabled: f(["b.example.com."]) })],
+		"an older entry that isn't frozen": [/entry that is not frozen/, () => raw({ older: f([{ zone: "example.com.", lan: true }]) })],
+		"an older entry without lan": [/lan that is not a boolean/, () => raw({ older: f([f({ zone: "example.com." })]) })],
+		"an older entry with lan: \"yes\"": [/lan that is not a boolean/, () => raw({ older: f([f({ zone: "example.com.", lan: "yes" })]) })],
+		"an older zone named twice": [/twice/, () => raw({ older: f([f({ zone: "example.com.", lan: true }), f({ zone: "example.com.", lan: false })]) })],
+		"an older zone that isn't in zones": [/not in zones/, () => raw({ older: f([f({ zone: "other.com.", lan: true })]) })],
+		"settled with something that isn't an integer": [/settled holds something/, () => raw({ settled: f([1, "2"]) })]
 	};
-	for (const [name, make] of Object.entries(cases)) {
+	for (const [name, [fragment, make]] of Object.entries(cases)) {
 		it(`refuses ${name}`, () => {
 			const err = refusalOf(make());
 			expect(err, "an error").toBeInstanceOf(Error);
 			expect(err.code).toBe("BAD_SNAPSHOT");
 			expect(err.field).toBe("snapshot");
-			expect(err.message.length).toBeGreaterThan(0);
+			expect(err.message).toMatch(fragment);
 		});
 	}
 
 	it("names the zone in the message", () => {
-		const err = refusalOf(raw({ zones: Object.freeze({ "example.com.": Object.freeze({ ...good, kind: "alias" }) }) }));
+		const err = refusalOf(withZones({ "example.com.": f({ ...good, kind: "alias" }) }));
 		expect(err.message).toContain("example.com.");
-		expect(refusalOf(raw({ failed: Object.freeze([Object.freeze({ zone: "LAN.example.com.", hidden: false })]) })).message).toContain("LAN.example.com.");
+		expect(refusalOf(raw({ failed: f([f({ zone: "LAN.example.com.", hidden: false })]) })).message).toContain("LAN.example.com.");
 	});
 
 	it("builds nothing from a container that is good", () => {
-		expect(refusalOf(container({ zones: [good, fwd] }))).toBeNull();
+		expect(refusalOf(container({ zones: [good, fwd, stub] }))).toBeNull();
 	});
 });
 

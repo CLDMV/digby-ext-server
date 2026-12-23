@@ -43,11 +43,12 @@ export function deepFreeze(value) {
  * @param {object|null} [args.stripped] - the stripped copies; `true` makes a minimal one
  * @param {"*"|string[]} [args.views] - a forward or stub zone's view list
  * @param {string[]} [args.to] - the forward addresses, or the stub's primaries
- * @param {object} [args.nodes] - more nodes for `variants.all.nodes`, by folded name
+ * @param {object} [args.records] - records for `variants.all.nodes`: owner (folded) to its rrsets by type number, each `{ ttl, records }`
+ * @param {object} [args.nodes] - whole nodes for `variants.all.nodes`, by folded name; they win over `records`
  * @param {string} [args.fingerprint]
  * @returns {object}
  */
-export function zone({ name, kind = "primary", disabled = false, hidden = false, serial = 1, rdataSerial = 1, ttl = 3600, minimum = 300, stripped = null, views = "*", to = ["10.0.10.53"], nodes = {}, fingerprint = "f".repeat(64) }) {
+export function zone({ name, kind = "primary", disabled = false, hidden = false, serial = 1, rdataSerial = 1, ttl = 3600, minimum = 300, stripped = null, views = "*", to = ["10.0.10.53"], records = {}, nodes = {}, fingerprint = "f".repeat(64) }) {
 	const key = fold(name);
 	const visibility = { setting: "auto", effective: hidden ? "private" : "all", reason: "TEST", detail: "test" };
 	if (kind === "forward" || kind === "stub") {
@@ -56,6 +57,7 @@ export function zone({ name, kind = "primary", disabled = false, hidden = false,
 	const rdata = { mname: `ns1.${key}`, rname: `host.${key}`, serial: rdataSerial, refresh: 7200, retry: 900, expire: 1209600, minimum };
 	const soaEntry = { ttl, records: [rdata], source: "manual", comment: null };
 	const apex = { ent: false, delegation: false, glue: false, rrsets: { 6: soaEntry } };
+	const owned = Object.fromEntries(Object.entries(records).map(([owner, rrsets]) => [fold(owner), { ent: false, delegation: false, glue: false, rrsets }]));
 	const copy = stripped === true ? { all: { nodes: { [key]: apex } } } : stripped;
 	return deepFreeze({
 		zone: name,
@@ -65,7 +67,7 @@ export function zone({ name, kind = "primary", disabled = false, hidden = false,
 		fingerprint,
 		defaultTtl: ttl,
 		soa: disabled ? null : soaEntry,
-		variants: disabled ? {} : { all: { nodes: { [key]: apex, ...nodes } } },
+		variants: disabled ? {} : { all: { nodes: { [key]: apex, ...owned, ...nodes } } },
 		stripped: copy,
 		privateAddresses: "local",
 		visibility

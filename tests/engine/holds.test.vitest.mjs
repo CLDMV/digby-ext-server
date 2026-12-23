@@ -290,12 +290,11 @@ describe("activations (rows 1.24, 1.28)", () => {
 	it("settled means numbers of the push's own activation (row 1.28)", () => {
 		push({ activation: "B" });
 		place(hold(1, { activation: "B" }));
-		push({ activation: "B", settled: [1] });
+		release({ activation: "A", number: 1 });
+		const made = container({ zones: [zone({ name: "example.com." }), zone({ name: LAN })], activation: "B", settled: [1] });
+		settle({ activation: "B", settled: made.settled, index: buildIndex(made) });
 		expect(held()).toBeNull();
-		place(hold(2, { activation: "B" }));
-		const made = container({ zones: [zone({ name: "example.com." }), zone({ name: LAN })], activation: "B", settled: [] });
-		settle({ activation: "B", settled: [2], index: buildIndex(made) });
-		expect(held()).toBeNull();
+		expect(inspect().holds).toEqual([]);
 	});
 });
 
@@ -385,13 +384,15 @@ describe("strict (row 1.25)", () => {
 		expect(inspect().strict).toBe(base);
 	});
 
-	it("is not reset by a push, and a hold raises it", () => {
+	it("is raised by a hold and not reset by a push", () => {
 		push();
+		const start = strict();
 		place(hold(1));
 		const base = strict();
+		expect(base).toBe(start + 1);
 		push({ version: 2 });
-		expect(strict()).toBeGreaterThanOrEqual(base);
-		expect(inspect().strict).toBe(strict());
+		expect(strict()).toBe(base);
+		expect(inspect().strict).toBe(base);
 	});
 });
 

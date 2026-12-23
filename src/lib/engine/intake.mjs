@@ -60,10 +60,10 @@ const isFoldedName = (value) => typeof value === "string" && value === fold(valu
  * @returns {{ zone: string, hidden: boolean }[]}
  */
 function checkList(list, name, zones, other) {
-	if (!Array.isArray(list) || !Object.isFrozen(list)) refuse(`${name} is a frozen array`);
+	if (!Array.isArray(list) || !Object.isFrozen(list)) refuse(`${name} is not a frozen array`);
 	const seen = new Set();
 	for (const entry of list) {
-		if (!isObject(entry) || !Object.isFrozen(entry)) refuse(`${name} holds a frozen { zone, hidden } entry, got ${JSON.stringify(entry)}`);
+		if (!isObject(entry) || !Object.isFrozen(entry)) refuse(`${name} holds an entry that is not a frozen { zone, hidden }, got ${JSON.stringify(entry)}`);
 		if (!isFoldedName(entry.zone)) refuse(`${name} entry "${entry.zone}" is not a folded absolute name`);
 		if (typeof entry.hidden !== "boolean") refuse(`${name} entry "${entry.zone}" has a hidden that is not a boolean`);
 		if (seen.has(entry.zone)) refuse(`${name} names "${entry.zone}" twice`);
@@ -97,6 +97,7 @@ function prepare(key, snapshot) {
 		const apex = snapshot.variants?.all?.nodes;
 		if (!isObject(apex) || !Object.hasOwn(apex, key)) refuse(`"${key}" has no variants.all.nodes entry for its own name`);
 		const ttl = snapshot.soa.ttl;
+		if (!Number.isInteger(ttl) || !Number.isInteger(rdata.minimum)) refuse(`"${key}" has a soa ttl or minimum that is not an integer`);
 		// The snapshot's SOA rdata keeps whatever serial it was parsed with, so the server writes the serial in.
 		soa = Object.freeze({ name: key, type: 6, class: 1, ttl, data: Object.freeze({ ...rdata, serial: snapshot.serial }) });
 		// A negative answer lives for the smaller of the SOA's ttl and its minimum (RFC 2308 section 3).
@@ -165,7 +166,7 @@ export function buildIndex(container) {
 	const lan = new Set();
 	const seenOlder = new Set();
 	for (const entry of older) {
-		if (!isObject(entry) || !Object.isFrozen(entry)) refuse(`older holds a frozen entry, got ${JSON.stringify(entry)}`);
+		if (!isObject(entry) || !Object.isFrozen(entry)) refuse(`older holds an entry that is not frozen, got ${JSON.stringify(entry)}`);
 		if (typeof entry.zone !== "string" || !Object.hasOwn(zones, entry.zone)) refuse(`older names "${entry.zone}", which is not in zones`);
 		if (seenOlder.has(entry.zone)) refuse(`older names "${entry.zone}" twice`);
 		seenOlder.add(entry.zone);
@@ -183,7 +184,7 @@ export function buildIndex(container) {
 		if (typeof zone !== "string" || fold(zone) !== key) refuse(`the key "${key}" is not the folded name of its snapshot's zone`);
 		if (!isAbsolute(key)) refuse(`the key "${key}" is not an absolute name`);
 		let entry = seen;
-		if (entry === undefined || entry.key !== key) {
+		if (entry === undefined) {
 			// A snapshot that passed once isn't checked again, whatever else this push turns out to hold.
 			entry = prepare(key, snapshot);
 			cache.set(snapshot, entry);

@@ -60,9 +60,8 @@ function refuse(message, code, field) {
  * @param {object} args
  */
 function checkIdentity(args) {
-	if (args === null || typeof args !== "object") refuse("the argument is an object", "BAD_HOLD", "hold");
-	if (typeof args.activation !== "string" || args.activation === "") refuse("activation is a non-empty string", "BAD_HOLD", "activation");
-	if (!Number.isInteger(args.number)) refuse("number is an integer", "BAD_HOLD", "number");
+	if (typeof args?.activation !== "string" || args.activation === "") refuse("activation is a non-empty string", "BAD_HOLD", "activation");
+	if (!Number.isInteger(args?.number)) refuse("number is an integer", "BAD_HOLD", "number");
 }
 
 /**
