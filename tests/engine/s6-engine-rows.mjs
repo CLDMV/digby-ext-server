@@ -855,3 +855,158 @@ row("6.1 configure: a new policy applies from the next query, and status, cache.
 	const status = env.engine.status();
 	return { limited, after, ready: status.ready, zones: status.snapshots.zones.count, flush: env.engine.cache.flush({}), dump: env.engine.cache.dump({}), resolver: status.resolver, listeners: status.listeners };
 }, { limited: true, after: true, ready: true, zones: 1, flush: { removed: 0, displaced: 0 }, dump: { entries: [], next: null }, resolver: false, listeners: [] });
+
+// ---- the seam to the misses, what stays unlimited, slips, the unexpected, and what a swap or a configure changes ----
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+const countOpen = (label) => ({ fetch: () => Promise.reject(new Error(label)), flush: () => ({ displaced: 0 }), configure() {}, size: () => ({ open: 0 }), close() {} });
+
+row("6.1 row 14: a question that leaves the zones reaches the misses with its key, question, route, client, strict, zones, DO and one deadline, and stop and address", async () => {
+	const held = gate();
+	const index = indexOf([example(), routed("corp.example.net.", "forward", { to: ["10.0.10.1"] })]);
+	const env = await makeEnv({ index, misses: held.misses, policy: OPEN });
+	const waiting = env.udp().raw(bytesOf({ name: "a.corp.example.net.", edns: edns({ dnssecOk: true }) }), from(51));
+	const args = held.calls[0].args;
+	const route = args.route;
+	const out = {
+		keys: Object.keys(args).sort(),
+		question: args.question,
+		routeId: typeof route?.id,
+		key: typeof route?.id === "string" && args.key === `lan|1|${route.id}|1|0|1|a.corp.example.net.`,
+		client: args.client,
+		strict: args.strict,
+		zones: args.zones === index,
+		dnssec: args.dnssec,
+		deadline: args.deadline - env.clock.now(),
+		functions: [typeof args.stop, typeof args.address],
+		isolated: args.isolated
+	};
+	held.release();
+	await waiting;
+	return out;
+}, {
+	keys: ["address", "client", "deadline", "dnssec", "isolated", "key", "question", "route", "stop", "strict", "zones"],
+	key: true,
+	question: { name: "a.corp.example.net.", type: 1, class: 1 },
+	routeId: "string",
+	client: { view: "lan", isLan: true, internal: false, address: "10.0.10.51" },
+	strict: 0,
+	zones: true,
+	dnssec: { wanted: true, unchecked: false },
+	deadline: 4000,
+	functions: ["function", "function"],
+	isolated: false
+});
+
+row("6.1 row 14: a question without RD that leaves the zones is REFUSED for a client with recursion, and the misses are not asked", async () => {
+	const held = gate();
+	const env = await makeEnv({ misses: held.misses, policy: OPEN });
+	const r = await env.udp().ask(bytesOf({ name: "example.org.", rd: false }), from());
+	return { rcode: r.rcode, ra: r.flags.ra, asked: held.calls.length };
+}, { rcode: 5, ra: true, asked: 0 });
+
+row("6.11 a query that waits while a privacy change comes in starts again under the new zones, keeps its first deadline, and after 3 restarts is SERVFAIL with extended error 14", async () => {
+	const held = gate();
+	const env = await makeEnv({ misses: held.misses, policy: OPEN });
+	const t = env.udp();
+	const waiting = t.raw(bytesOf({ name: "example.org.", id: 9 }), from());
+	const first = held.calls[0].args.deadline;
+	env.clock.advance(1000);
+	const rounds = [];
+	for (let strict = 1; strict <= 4; strict++) {
+		env.snap.zones = { ...indexOf([example()]), strict };
+		held.release();
+		await tick();
+		rounds.push([held.calls.length, t.sent.length, held.calls[0]?.args.strict ?? null, held.calls[0] === undefined ? null : held.calls[0].args.deadline - first]);
+	}
+	await waiting;
+	const last = seen(wire.decode(t.sent[t.sent.length - 1].bytes));
+	return { rounds, rcode: last.rcode, error: last.opt, sent: t.sent.length };
+}, { rounds: [[1, 0, 1, 0], [1, 0, 2, 0], [1, 0, 3, 0], [0, 1, null, null]], rcode: 2, error: null, sent: 1 });
+
+row("6.7 something that throws inside the engine: a misses object that throws, one that rejects, a store that throws: SERVFAIL with the header only, a fault each time, nothing thrown out of receive", async () => {
+	const out = [];
+	const stores = { get() { throw new Error("store"); }, set() {}, drop() {}, size: () => ({ entries: 0, octets: 0 }) };
+	for (const make of [() => makeEnv({ misses: { ...countOpen("sync"), fetch() { throw new Error("sync"); } }, policy: OPEN }), () => makeEnv({ misses: countOpen("reject"), policy: OPEN }), () => makeEnv({ bodies: () => stores, policy: OPEN })]) {
+		const env = await make();
+		let thrown = false;
+		let r = null;
+		try {
+			r = await env.udp().ask(bytesOf({ name: out.length === 2 ? "www.example.com." : "example.org." }), from());
+		} catch {
+			thrown = true;
+		}
+		out.push([thrown, r?.rcode, r?.questions.length, r?.edns ?? null, env.counters().fault]);
+	}
+	return out;
+}, [[false, 2, 0, null, 1], [false, 2, 0, null, 1], [false, 2, 0, null, 1]]);
+
+row("6.8 a limited error reply that slips is TC=1 with the header and question only, counted under replies and truncated.limited and not under rcode or source", async () => {
+	const env = await makeEnv({ policy: { rrl: { rate: 2, slip: 2 } } });
+	const t = env.udp();
+	for (let i = 0; i < 20; i++) t.raw(bytesOf({ id: i, opcode: 4 }), { address: "203.0.113.5", port: 5 });
+	const c = env.counters();
+	const slips = t.sent.filter((s) => (s.bytes[2] & 2) !== 0);
+	return { sent: t.sent.length, slips: slips.length, headerOnly: slips.every((s) => s.bytes.length === 12), replies: c.replies.udp, truncated: c.truncated.limited, dropped: c.dropped.limited, rcode: c.rcode, source: c.source.none };
+}, { sent: 11, slips: 9, headerOnly: true, replies: 11, truncated: 9, dropped: 9, rcode: { 4: 2 }, source: 2 });
+
+row("6.8 a no-question cookie reply that slips counts the same way: replies and truncated.limited, and the rcode only for the two that went out whole", async () => {
+	const env = await makeEnv({ policy: { rrl: { rate: 2, slip: 2 } } });
+	const t = env.udp();
+	for (let i = 0; i < 20; i++) t.raw(noQuestion({ id: i, edns: edns({ options: [cookie()] }) }), { address: "203.0.113.5", port: 5 });
+	const c = env.counters();
+	return { sent: t.sent.length, slips: t.sent.filter((s) => (s.bytes[2] & 2) !== 0).length, replies: c.replies.udp, truncated: c.truncated.limited, dropped: c.dropped.limited, rcode: c.rcode };
+}, { sent: 11, slips: 9, replies: 11, truncated: 9, dropped: 9, rcode: { 0: 2 } });
+
+row("6.13 an internal client is not limited on the errors of rows 6 to 13 either, and a client outside the LAN is, at the same rate", async () => {
+	const env = await makeEnv({ views: classifyBy({ "10.0.10.70": CORE, "203.0.113.5": GUEST, "198.51.100.6": GUEST, "10.0.20.7": GUEST }), policy: { rrl: { rate: 2, slip: 0 } } });
+	const t = env.udp();
+	const run = (address, over) => {
+		for (let i = 0; i < 20; i++) t.raw(bytesOf({ id: i, ...over }), { address, port: 5 });
+		const n = t.sent.length;
+		t.sent.length = 0;
+		return n;
+	};
+	return [
+		[run("10.0.10.70", { cls: 3 }), run("203.0.113.5", { cls: 3 })],
+		[run("10.0.10.70", { type: 252 }), run("198.51.100.6", { type: 252 })],
+		[run("10.0.10.70", { edns: edns({ version: 1 }) }), run("10.0.20.7", { edns: edns({ version: 1 }) })]
+	];
+}, [[20, 2], [20, 2], [20, 2]]);
+
+row("6.13 a query with a valid server cookie is not limited, and the same flood without one is", async () => {
+	const env = await makeEnv({ views: classifier({ result: GUEST }), policy: { rrl: { rate: 2, slip: 0 } } });
+	const t = env.udp();
+	const source = { address: "203.0.113.5", port: 5 };
+	const first = await t.ask(bytesOf({ name: "n0.example.org.", edns: edns({ options: [cookie()] }) }), source);
+	const server = first.edns.options.find((o) => o.code === 10).server;
+	const before = t.sent.length;
+	for (let i = 0; i < 30; i++) t.raw(bytesOf({ id: i, name: `n${i}.example.org.`, edns: edns({ options: [cookie(undefined, server)] }) }), source);
+	const withCookie = t.sent.length - before;
+	const mark = t.sent.length;
+	for (let i = 0; i < 30; i++) t.raw(bytesOf({ id: i, name: `m${i}.example.org.`, edns: edns({ options: [cookie()] }) }), { address: "203.0.113.9", port: 5 });
+	return { withCookie, withoutCookie: t.sent.length - mark, valid: env.counters().cookie.valid };
+}, { withCookie: 30, withoutCookie: 1, valid: 30 });
+
+row("6.1 configure: turning cookies off and on makes a new secret, so a server cookie from before is no longer valid", async () => {
+	const env = await makeEnv({ policy: OPEN });
+	const t = env.udp();
+	const first = await t.ask(bytesOf({ edns: edns({ options: [cookie()] }) }), from());
+	const server = first.edns.options.find((o) => o.code === 10).server;
+	await t.ask(bytesOf({ edns: edns({ options: [cookie(undefined, server)] }) }), from());
+	const before = { ...env.counters().cookie };
+	env.engine.configure({ ...OPEN, cookie: { enabled: false } });
+	env.engine.configure({ ...OPEN, cookie: { enabled: true } });
+	await t.ask(bytesOf({ edns: edns({ options: [cookie(undefined, server)] }) }), from());
+	const after = env.counters().cookie;
+	return { before, validAfter: after.valid - before.valid, invalidAfter: after.invalid - before.invalid };
+}, { before: { valid: 1, invalid: 0, none: 1 }, validAfter: 0, invalidAfter: 1 });
+
+row("6.6 close stops the misses, and cache.flush asks the misses first and then the cache", async () => {
+	const order = [];
+	const misses = { ...countOpen("none"), fetch: () => new Promise(() => {}), flush: (what) => (order.push(["misses.flush", what]), { displaced: 3 }), close: () => order.push("misses.close") };
+	const env = await makeEnv({ misses, policy: OPEN });
+	const flushed = env.engine.cache.flush({ view: "lan" });
+	env.engine.close();
+	return { order, flushed };
+}, { order: [["misses.flush", { view: "lan" }], "misses.close"], flushed: { removed: 0, displaced: 3 } });

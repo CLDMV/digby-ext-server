@@ -162,10 +162,11 @@ row("6.9 the same query from two clients in two views, a warm store between them
 	const lan2 = await ask("10.0.10.51");
 	const guest2 = await ask("203.0.113.51");
 	const office = await ask("10.0.10.60");
+	const sameFlagsOtherView = await ask("10.0.10.80");
 	const lanOnlyGuest = (await t.ask(bytesOf({ name: "lanonly.example.com." }), { address: "203.0.113.50", port: 5 })).rcode;
 	const lanOnlyLan = await ask("10.0.10.50", "lanonly.example.com.");
-	return { lan: [lan1, lan2], guest: [guest1, guest2], office, lanOnly: [lanOnlyGuest, lanOnlyLan], hits: env.counters().bodies.hit };
-}, { lan: [["10.0.10.21"], ["10.0.10.21"]], guest: [[], []], office: ["10.0.10.20"], lanOnly: [3, ["10.0.10.22"]], hits: 2 });
+	return { lan: [lan1, lan2], guest: [guest1, guest2], office, sameFlagsOtherView, lanOnly: [lanOnlyGuest, lanOnlyLan], hits: env.counters().bodies.hit };
+}, { lan: [["10.0.10.21"], ["10.0.10.21"]], guest: [[], []], office: ["10.0.10.20"], sameFlagsOtherView: ["10.0.10.23"], lanOnly: [3, ["10.0.10.22"]], hits: 2 });
 
 row("6.9 two clients in one view, one inside the LAN and one outside: two different answers, neither from the other's body", async () => {
 	const env = await makeEnv({ index: world(), views: classifyBy(CLIENTS), policy: OPEN });
