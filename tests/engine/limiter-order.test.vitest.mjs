@@ -75,7 +75,8 @@ describe("using a bucket", () => {
 
 	it("starts a clean list after the buckets were dropped with rate 0", () => {
 		const { limiter, take } = make();
-		for (let i = 0; i < 10; i++) take(at(i));
+		// Other networks than the ones used after, so a list that kept them would show.
+		for (let i = 0; i < 10; i++) take(at(100000 + i));
 		limiter.configure(readPolicy({ rrl: { rate: 0 } }));
 		expect(limiter.size()).toBe(0);
 		limiter.configure(readPolicy({ rrl: { rate: 5, slip: 2 } }));
