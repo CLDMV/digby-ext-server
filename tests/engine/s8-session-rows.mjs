@@ -183,6 +183,49 @@ row("8.7 octets that trickle in cannot keep the message alive: tcp.idle counts f
 	return { at, sent, destroyed: s.far.state.destroyed };
 }, { at: 10_000, sent: 11, destroyed: true });
 
+row("8.7 a message that completes starts the time of the next partial one at zero", async () => {
+	const s = await sessionEnv({ policy: OPEN });
+	const first = framed({ id: 1 });
+	s.far.send(first.subarray(0, 5));
+	await settle();
+	s.clock.advance(9000);
+	await settle();
+	s.far.send(joined([first.subarray(5), [0x00, 0x30, 0x01]]));
+	await until(() => s.far.count() === 1);
+	s.clock.advance(9000);
+	await settle();
+	const early = s.far.state.destroyed;
+	s.clock.advance(1000);
+	await until(() => s.far.state.destroyed);
+	return { early, late: s.far.state.destroyed };
+}, { early: false, late: true });
+
+row("8.3 with the pipeline at 200 and 200 queries in one chunk: 64 start at once, and an answer does not start more until the next turn", async () => {
+	const h = held();
+	const s = await sessionEnv({ policy: { rrl: { rate: 0 }, tcp: { pipeline: 200 } }, misses: h.misses });
+	s.far.send(many(200, slow));
+	await until(() => h.calls.length === 64);
+	await settle();
+	h.releaseOne();
+	await settle();
+	const afterAnswer = h.calls.length;
+	s.clock.advance(0);
+	await until(() => h.calls.length >= 199);
+	return { afterAnswer, queries: s.counters().queries.tcp };
+}, { afterAnswer: 63, queries: 200 });
+
+row("P9 close() destroys the stream, drops the list and leaves nothing behind", async () => {
+	const h = held();
+	const s = await sessionEnv({ policy: OPEN, misses: h.misses });
+	s.far.send(many(100, slow));
+	await until(() => h.calls.length === 64);
+	s.session.close();
+	await until(() => s.far.state.closed);
+	h.releaseAll();
+	await settle();
+	return { destroyed: s.far.state.destroyed, size: s.session.size(), timers: s.clock.pending(), queries: s.counters().queries.tcp };
+}, { destroyed: true, size: { unanswered: 0, list: 0, timers: 0, stream: false }, timers: 0, queries: 64 });
+
 row("8.8 a keepalive option over TCP gets timeout 100 (10 s); over UDP the reply has no such option", async () => {
 	const s = await sessionEnv({ policy: OPEN });
 	const query = (id) => ({ id, edns: edns({ options: [{ code: 11, timeout: null }] }) });
@@ -311,9 +354,11 @@ for (const [title, act, peerOptions = {}] of ends) {
 			await act(s, h);
 			h.releaseAll();
 			await settle();
+			// what is left now, before any time passes: a timer that is still armed would fire later
+			const left = s.clock.pending();
 			s.clock.advance(120_000);
 			await settle();
-			return { failures, timers: s.clock.pending(), size: s.session.size() };
+			return { failures, timers: left, size: s.session.size() };
 		} finally {
 			process.off("unhandledRejection", onRejection);
 			process.off("uncaughtException", onException);
