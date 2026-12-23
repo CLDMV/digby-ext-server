@@ -63,7 +63,7 @@ export function createLimiter({ clock, policy }) {
 			} else {
 				buckets.delete(key);
 				bucket.tokens = Math.min(rate, bucket.tokens + (Math.max(0, now - bucket.at) * rate) / 1000);
-				bucket.at = now;
+				if (now > bucket.at) bucket.at = now;
 			}
 			buckets.set(key, bucket);
 

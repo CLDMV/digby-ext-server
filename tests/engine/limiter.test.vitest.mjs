@@ -195,6 +195,19 @@ describe("a clock that steps back", () => {
 	});
 });
 
+describe("a clock that steps back and then catches up", () => {
+	it("does not refill the same time twice", () => {
+		const clock = createClock({ now: 10000 });
+		const limiter = createLimiter({ clock, policy: readPolicy({ rrl: { rate: 5, slip: 2 } }) });
+		const args = { address: ADDRESS, limit: ANSWER, internal: false, cookie: "none", transport: "udp" };
+		limiter.take(args);
+		clock.advance(-5000);
+		for (let i = 0; i < 4; i++) limiter.take(args);
+		clock.advance(5000);
+		expect(limiter.take(args)).toBe("drop");
+	});
+});
+
 describe("configure", () => {
 	it("applies a new rate to the next query", () => {
 		const { limiter, take } = make();
