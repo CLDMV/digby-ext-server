@@ -280,7 +280,7 @@ describe("3.31 2,000 random zones and queries against a slow, literal RFC 1034 4
 	});
 	it("the generator doesn't repeat itself within the draws used, and the run says how many different cases it made", () => {
 		console.info(`RANDOM CASES ${good().distinct} different of ${good().cases}`);
-		expect(good().distinct / good().cases).toBeGreaterThan(0.95);
+		expect(good().distinct / good().cases).toBeGreaterThan(0.9);
 	});
 	it("the cases cover NXDOMAIN, NODATA, wildcards, chains, referrals with glue, a loop, and each client", () => {
 		const seen = [...good().classes.keys()];

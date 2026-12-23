@@ -116,6 +116,13 @@ describe("3.61 address: the first line of its table that fits", () => {
 	it("only a hidden zone: nothing, when a route gave the name", () => expect(address(index, out, "a.priv.example.net.", { kind: "stub", zone: "x" })).toEqual({ addresses: [] }));
 	it("only a hidden zone: null, for public DNS", () => expect(address(index, out, "a.priv.example.net.", null)).toBeNull());
 	it("a hidden zone is an ordinary zone for a client in the LAN", () => expect(address(index, lan, "a.priv.example.net.", null)).toEqual({ addresses: ["10.0.10.99"] }));
+	it("a hidden disabled zone: nothing for a route's name, null for public DNS, whoever asks", () => {
+		const off = indexOf([hosted("example.com.", {})], { disabled: [{ zone: "off.example.org.", hidden: true }] });
+		const route = { kind: "stub", zone: "x" };
+		expect(address(off, out, "ns.off.example.org.", route)).toEqual({ addresses: [] });
+		expect(address(off, out, "ns.off.example.org.", null)).toBeNull();
+		expect(address(off, lan, "ns.off.example.org.", route)).toEqual({ addresses: [] });
+	});
 	it("hosted: the A records, then the AAAA records", () => expect(address(index, lan, "www.example.com.", null)).toEqual({ addresses: ["10.0.10.20", "2001:db8::20"] }));
 	it("hosted: a name with only A", () => expect(address(index, lan, "v4.example.com.", null)).toEqual({ addresses: ["10.0.10.21"] }));
 	it("hosted: a name with neither is empty", () => expect(address(index, lan, "none.example.com.", null)).toEqual({ addresses: [] }));

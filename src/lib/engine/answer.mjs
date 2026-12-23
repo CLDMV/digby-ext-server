@@ -782,7 +782,7 @@ export function resume(generation, client, result, part, options) {
 	} else if (ctx.type === TYPE_DS && pending.reply === null && !pending.proof && ctx.dnssec) {
 		// DS at the top of a stub or forward zone: a signed zone is asked again, above
 		const zone = findZone(index, name, { lan: ctx.lan });
-		if (zone !== null && zone.key === name && zone.key !== "." && zone.closed === null && zone.route !== null && pending.route !== null && pending.route.id === zone.route.id && showsSigned(part, zone.key)) {
+		if (zone !== null && zone.key === name && zone.closed === null && zone.route !== null && pending.route !== null && pending.route.id === zone.route.id && showsSigned(part, zone.key)) {
 			const above = sideAbove(ctx, zone);
 			if (above !== null) {
 				out.pending = { question: { name, type: ctx.type, class: ctx.cls }, route: above.route, proof: false, reply: part };

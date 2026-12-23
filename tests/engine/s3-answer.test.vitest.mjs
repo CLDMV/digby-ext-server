@@ -36,7 +36,7 @@ describe("3.19 two nested cuts", () => {
 });
 
 describe("3.20 a hosted child and its hosted parent with the cut", () => {
-	const dsData = { keyTag: 1, algorithm: 13, digestType: 2, digest: new Uint8Array([1, 2]) };
+	const dsData = { keyTag: 1, algorithm: 13, digestType: 2, digest: "0102" };
 	const make = (withDs) => indexOf([hosted("example.com.", { "sub.example.com.": withDs ? { ...cut("ns.sub.example.com."), rrsets: { 2: cut("ns.sub.example.com.").rrsets[2], 43: { ttl: 3600, records: [dsData] } } } : cut("ns.sub.example.com.") }), hosted("sub.example.com.", { "www.sub.example.com.": host("10.0.10.20") })]);
 	it("a name in the child is answered by the child", () => expect(brief(ask(make(false), "www.sub.example.com.", T.A))).toMatchObject({ rcode: 0, aa: true, answers: ["www.sub.example.com. 3600 A 10.0.10.20"] }));
 	it("its apex DS is the parent's NODATA, with the parent's SOA", () => expect(brief(ask(make(false), "sub.example.com.", T.DS))).toEqual({ rcode: 0, aa: true, answers: [], authorities: [SOA("example.com.")], pending: null }));
