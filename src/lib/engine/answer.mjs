@@ -700,7 +700,7 @@ function showsSigned(part, zone) {
 }
 
 /**
- * The limit of an answer that came from the resolver. A denial without a SOA is limited by the name asked for (6.4).
+ * The limit of an answer that came from the resolver. A denial without a SOA is limited by the chain's name: the name asked for, or the wildcard it matched (6.4, 9.1).
  * @param {object} ctx
  * @param {object} result
  * @param {object} part
@@ -708,10 +708,10 @@ function showsSigned(part, zone) {
  */
 function limitOf(ctx, result, part) {
 	const soa = part.authorities.find((record) => record.type === TYPE_SOA);
-	if (part.rcode === NXDOMAIN) return { kind: "nxdomain", name: soa === undefined ? result.steps[0].name : fold(soa.name) };
+	if (part.rcode === NXDOMAIN) return { kind: "nxdomain", name: soa === undefined ? result.chain.name : fold(soa.name) };
 	const has = part.answers.some((record) => (ctx.type === TYPE_ANY ? true : ctx.type === TYPE_CNAME ? record.type === TYPE_CNAME : record.type === ctx.type));
 	if (has) return { kind: "answer", name: result.chain.name };
-	return { kind: "nodata", name: soa === undefined ? result.steps[0].name : fold(soa.name) };
+	return { kind: "nodata", name: soa === undefined ? result.chain.name : fold(soa.name) };
 }
 
 /**
@@ -731,10 +731,12 @@ function visit(result, name, found, zone) {
 }
 
 /**
- * Look at the zone of the pending name again before anything of the resolver's part is used, on every path of `resume`. A query keeps
- * its generation, and S7 starts over after a stricter change, but nothing here should rest on that. The zone that is there now must be
- * usable: not disabled, failed or held for this client; for a DS question that was asked of a zone's own route or of the proof's side
- * above, it must still be the zone at that name, and of the same kind (hosted for the proof, stub or forward for the re-ask).
+ * Look at the zone of the pending name again before the resolver's part is used. The zone that is there now must not be disabled,
+ * failed or held for this client. For the two DS questions that are asked of a route (the proof, and the second call above a stub or
+ * forward zone) it must also still be the zone at that name, of the same kind: hosted for the proof, stub or forward for the second
+ * call. Every other path checks only the first part and relies on the query's own generation: S7 starts the query over after a
+ * stricter change (4.4), so a zone that turned hidden or changed kind is not seen here. `resume` always gets the generation the query
+ * started with.
  * @param {object} ctx
  * @param {object} out - changed to the failure when the check fails
  * @param {object} pending
@@ -808,6 +810,7 @@ export function resume(generation, client, result, part, options) {
 	const out = copy(result);
 	const name = fold(pending.question.name);
 	const failure = options.failure ?? FAILURE_TTL;
+	const reply = pending.reply ?? null;
 
 	// the zone may have changed since the question was put: look at it again, whatever the part says
 	const now = recheck(ctx, out, pending, name);
@@ -825,15 +828,15 @@ export function resume(generation, client, result, part, options) {
 			out.limit = { kind: "nodata", name: zone.key };
 			return finishResume(ctx, out, "zone", true);
 		}
-		if (pending.reply !== null) part = capTtls(pending.reply, failure);
+		if (reply !== null) part = capTtls(reply, failure);
 		else {
 			fail(out, SERVFAIL, null);
 			return finishResume(ctx, out, "none");
 		}
-	} else if (pending.reply !== null && part.rcode === NXDOMAIN) {
+	} else if (reply !== null && part.rcode === NXDOMAIN) {
 		// the asked-again DS was denied: the first reply stands
-		part = pending.reply;
-	} else if (ctx.type === TYPE_DS && pending.reply === null && !pending.proof && ctx.dnssec) {
+		part = reply;
+	} else if (ctx.type === TYPE_DS && reply === null && !pending.proof && ctx.dnssec) {
 		// DS at the top of a stub or forward zone: a signed zone is asked again, above
 		const zone = now.zone;
 		if (zone !== null && zone.key === name && zone.route !== null && pending.route !== null && pending.route.id === zone.route.id && showsSigned(part, zone.key)) {
