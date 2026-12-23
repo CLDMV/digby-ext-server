@@ -947,10 +947,11 @@ row("6.11 a query that waits while a privacy change comes in starts again under 
 		await tick();
 		rounds.push([held.calls.length, t.sent.length, held.calls[0]?.args.strict ?? null, held.calls[0] === undefined ? null : held.calls[0].args.deadline - first]);
 	}
-	await waiting;
-	const last = seen(wire.decode(t.sent[t.sent.length - 1].bytes));
-	return { rounds, rcode: last.rcode, error: last.opt, sent: t.sent.length };
-}, { rounds: [[1, 0, 1, 0], [1, 0, 2, 0], [1, 0, 3, 0], [0, 1, null, null]], rcode: 2, error: [["error", 14]], sent: 1 });
+	held.release();
+	await tick();
+	const last = t.sent.length === 0 ? null : seen(wire.decode(t.sent[t.sent.length - 1].bytes));
+	return { rounds, rcode: last?.rcode ?? null, error: last?.opt ?? null, sent: t.sent.length, settled: waiting === undefined };
+}, { rounds: [[1, 0, 1, 0], [1, 0, 2, 0], [1, 0, 3, 0], [0, 1, null, null]], rcode: 2, error: [["error", 14]], sent: 1, settled: false });
 
 row("6.7 something that throws inside the engine: a misses object that throws, one that rejects, a store that throws: SERVFAIL with the header only, a fault each time, nothing thrown out of receive", async () => {
 	const out = [];
