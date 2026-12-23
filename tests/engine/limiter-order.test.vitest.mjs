@@ -30,7 +30,8 @@ const at = (i) => Uint8Array.of(11 + (i >> 16), (i >> 8) & 255, i & 255, 1);
 const make = (rrl = {}) => {
 	const clock = createClock();
 	const limiter = createLimiter({ clock, policy: readPolicy({ rrl: { rate: 5, slip: 2, ...rrl } }) });
-	const take = (address = parseAddress("203.0.113.9")) => limiter.take({ address, limit: ANSWER, internal: false, cookie: "none", transport: "udp" });
+	const take = (address = parseAddress("203.0.113.9")) =>
+		limiter.take({ address, limit: ANSWER, internal: false, cookie: "none", transport: "udp" });
 	return { clock, limiter, take };
 };
 

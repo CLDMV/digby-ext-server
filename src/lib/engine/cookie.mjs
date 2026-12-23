@@ -15,8 +15,8 @@
 
 /**
  * @fileoverview DNS server cookies (CLDMV/digby#13, section 7.6): RFC 7873 with the RFC 9018 format. A server cookie is 16
- * octets: version 1, three reserved octets (zero when made here; not enforced on check, RFC 9018 section 4.2), the time in seconds (big-endian), then SipHash-2-4 over the client cookie, those 8
- * octets and the client address. Nothing here raises a counter: `check` returns a verdict and the engine counts it.
+ * octets: version 1, three reserved octets (zero when made here, not enforced on check, RFC 9018 section 4.2), the time in
+ * seconds (big-endian), then SipHash-2-4 over the client cookie, those 8 octets and the client address. Nothing here raises a counter: `check` returns a verdict and the engine counts it.
  */
 
 import { siphash } from "./siphash.mjs";

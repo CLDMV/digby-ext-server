@@ -22,7 +22,10 @@ import { parseRange } from "./address.mjs";
 
 const MIB = 1024 * 1024;
 
-/** One entry per leaf key: `[path, default, min, max]` for numbers, `[path, default]` for booleans. A comment marks a unit; no comment is a count. */
+/**
+ * One entry per leaf key: `[path, default, min, max]` for numbers, `[path, default]` for booleans. A comment marks the unit;
+ * no comment means a count.
+ */
 const NUMBERS = [
 	["edns.size", 1232, 512, 4096], // octets
 	["rrl.rate", 20, 0, 10000],
