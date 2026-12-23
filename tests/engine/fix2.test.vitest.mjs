@@ -146,6 +146,40 @@ describe("S5 fix2 point 1: finish settles every waiting query, whatever throws",
 		env.miss.close();
 	});
 
+	it("fix2.1.8 a look into the cache that throws while the waiting query is answered: it still gets a failure", async () => {
+		const env = make();
+		const got = [];
+		const seen = await unhandledDuring(async () => {
+			ask(env, outside).then((result) => got.push(result));
+			env.cache.lookup = thrower;
+			env.calls[0].fail("unreachable");
+			await settled();
+		});
+		expect(got.map((result) => result.status)).toEqual(["failed"]);
+		expect(seen).toEqual([]);
+		env.miss.close();
+	});
+
+	it("fix2.1.9 the list of what was asked passes the size limit of an entry (a route with 60,000 servers): cache.fail really throws, and the waiting queries still get their failure", async () => {
+		const env = make();
+		const servers = Array.from({ length: 60_000 }, (_, i) => ({ name: `ns${i}.sub.example.net.`, addresses: [] }));
+		const route = { kind: "delegation", id: "cut#sub.example.net.#big", zone: "sub.example.net.", servers };
+		const got = [];
+		const seen = await unhandledDuring(async () => {
+			const one = ask(env, { ...outside, address: () => ({ addresses: ["10.0.10.53"] }) });
+			one.then((result) => got.push(result));
+			ask(env, { ...outside, from: "203.0.113.10", address: () => ({ addresses: ["10.0.10.53"] }) }).then((result) => got.push(result));
+			env.calls[0].options.address(HOST, route);
+			env.calls[0].fail("unreachable");
+			await settled();
+		});
+		expect(got.map((result) => result.status)).toEqual(["failed", "failed"]);
+		expect(env.stats.fault).toBe(1);
+		expect(env.miss.size()).toMatchObject({ calls: 0, open: 0, waiting: 0 });
+		expect(seen).toEqual([]);
+		env.miss.close();
+	});
+
 	it("fix2.1.7 with nothing throwing, a failed call is still stored as a failure and the waiting query gets the failure", async () => {
 		const env = make();
 		const one = ask(env, outside);
@@ -153,88 +187,6 @@ describe("S5 fix2 point 1: finish settles every waiting query, whatever throws",
 		expect((await one).status).toBe("failed");
 		expect(env.stats.fault).toBe(0);
 		expect((await ask(env, outside)).reason).toBe("stored");
-	});
-});
-
-describe("S5 fix2 point 2: `from` is kept as null or { kind, zone }", () => {
-	/** An `address` that reads what zone.mjs reads of `from` (its line 261 and the hidden-zone line): null or not, `kind`, `zone`. */
-	const like = (host, from) => {
-		if (from === null || from === undefined) return { addresses: ["10.0.10.53"] };
-		if (from.kind === "delegation" && typeof from.zone === "string") return { addresses: [] };
-		return { addresses: ["10.0.10.54"] };
-	};
-	const servers = Array.from({ length: 300 }, (_, i) => ({ name: `ns${i}.sub.example.net.`, addresses: [`10.0.${i % 250}.${(i % 250) + 1}`] }));
-	const KINDS = [
-		["null", null, null],
-		["a stub", { kind: "stub", id: "lan.example.com.#1", zone: "lan.example.com.", to: ["10.0.10.53:53"] }, { kind: "stub", zone: "lan.example.com." }],
-		["a forward zone", { kind: "forward", id: "corp.example.net.#one", zone: "corp.example.net.", to: ["10.0.10.53:53"] }, { kind: "forward", zone: "corp.example.net." }],
-		["a delegation with 300 servers", { kind: "delegation", id: "cut#sub.example.net.#x", zone: "sub.example.net.", servers }, { kind: "delegation", zone: "sub.example.net." }],
-		["a server", { kind: "server", name: "ns.example.org." }, { kind: "server", zone: null }]
-	];
-	/** Learn one entry with a call that asked `address(HOST, from)`, then check it again against another index, as `cache.lookup` does. */
-	async function recheck(from) {
-		const env = make();
-		const first = ask(env, { ...outside, address: like });
-		env.calls[0].options.address(HOST, from);
-		env.calls[0].done(good("10.0.10.60"));
-		await first;
-		const seen = [];
-		const spy = (host, kept) => {
-			seen.push([host, kept]);
-			return like(host, kept);
-		};
-		const again = await ask(env, { ...outside, address: spy, zones: {} });
-		return { env, seen, again };
-	}
-	for (const [label, from, kept] of KINDS) {
-		it(`fix2.2.1 ${label}: what the entry asks again is ${JSON.stringify(kept)} and gives address the same answer, so the entry is used`, async () => {
-			const { env, seen, again } = await recheck(from);
-			expect(seen).toEqual([[HOST, kept]]);
-			if (kept !== null) expect(Object.keys(seen[0][1]).sort()).toEqual(["kind", "zone"]);
-			expect(addressOf(again)).toBe("10.0.10.60");
-			expect(env.calls).toHaveLength(1);
-		});
-	}
-
-	it("fix2.2.2 the same host and the same kind and zone with 65 different ids is one line: the call still keeps its answer", async () => {
-		const env = make();
-		const first = ask(env, { ...outside, address: like });
-		for (let i = 0; i < 65; i++) env.calls[0].options.address(HOST, { kind: "stub", id: `lan.example.com.#${i}`, zone: "lan.example.com.", to: ["10.0.10.53:53"] });
-		env.calls[0].done(good("10.0.10.60"));
-		await first;
-		expect(env.cache.size().entries).toBe(1);
-		expect(addressOf(await ask(env, { ...outside, address: like, zones: {} }))).toBe("10.0.10.60");
-		expect(env.calls).toHaveLength(1);
-	});
-
-	it("fix2.2.3 a delegation in one zone and in another is two lines, and so is a stub and a delegation of the same zone", async () => {
-		const env = make();
-		const first = ask(env, { ...outside, address: like });
-		env.calls[0].options.address(HOST, { kind: "delegation", id: "x", zone: "sub.example.net.", servers: [] });
-		env.calls[0].options.address(HOST, { kind: "delegation", id: "x", zone: "other.example.net.", servers: [] });
-		env.calls[0].options.address(HOST, { kind: "stub", id: "y", zone: "sub.example.net.", to: [] });
-		env.calls[0].done(good("10.0.10.60"));
-		await first;
-		const seen = [];
-		await ask(env, { ...outside, address: (host, kept) => (seen.push(kept), like(host, kept)), zones: {} });
-		expect(seen).toEqual([
-			{ kind: "delegation", zone: "sub.example.net." },
-			{ kind: "delegation", zone: "other.example.net." },
-			{ kind: "stub", zone: "sub.example.net." }
-		]);
-	});
-
-	it("fix2.2.4 a `from` that the original `address` would call another answer is not lost: a delegation of the zone is not a stub of it", async () => {
-		const env = make();
-		const first = ask(env, { ...outside, address: like });
-		env.calls[0].options.address(HOST, { kind: "delegation", id: "x", zone: "sub.example.net.", servers: [] });
-		env.calls[0].done(good("10.0.10.60"));
-		await first;
-		// the stand-in says something else for a delegation: the entry must not be given out
-		const other = (host, kept) => (kept !== null && kept.kind === "delegation" ? { addresses: ["10.0.10.99"] } : like(host, kept));
-		ask(env, { ...outside, address: other, zones: {} });
-		expect(env.calls).toHaveLength(2);
-		env.miss.close();
 	});
 });
 

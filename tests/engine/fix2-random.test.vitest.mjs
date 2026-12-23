@@ -1,0 +1,148 @@
+/**
+ *
+ *	@Project: @cldmv/digby-ext-server
+ *	@Filename: tests/engine/fix2-random.test.vitest.mjs
+ *	@Date: 2026-12-23T12:00:00-08:00 (1798056000)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-23T12:00:00-08:00 (1798056000)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview S5 follow-up, point 3 (CLDMV/digby#13): 6,000 random parts, in and out of order, through the real misses, compared with
+ * a reference that is written apart from `miss.mjs` and works by position instead of by walking. The run prints how many different
+ * shapes it drew and how many the engine refused, and two faults built into the reference show that a difference is found.
+ */
+
+import { describe, expect, it } from "vitest";
+import { CLASS, NAME, TYPE, a, ask, fill, make } from "../helpers/miss-env.mjs";
+import { seeded } from "../helpers/reply-fixtures.mjs";
+
+const CASES = 6000;
+const POOL = [NAME, "a.example.net.", "b.example.net.", "c.example.net.", "d.example.org.", "host.example.net."];
+const cname = (name, target) => ({ name, type: TYPE.CNAME, class: CLASS.IN, ttl: 3600, data: { target } });
+const other = (name, type) => ({ name, type, class: CLASS.IN, ttl: 3600, data: {} });
+
+/** One random part and its question: a symbolic shape (no TTLs or addresses), and the part itself. */
+function draw(random) {
+	const pick = (list) => list[Math.floor(random() * list.length)];
+	const type = pick([TYPE.A, TYPE.A, TYPE.A, 28, 15, TYPE.CNAME, TYPE.ANY]);
+	const length = Math.floor(random() * 5);
+	const names = [NAME, ...POOL.slice(1).sort(() => random() - 0.5)].slice(0, length + 1);
+	const links = [];
+	for (let i = 0; i < length; i++) links.push([names[i], names[i + 1]]);
+	const end = names[length];
+	// what is done to the chain: up to two of these
+	for (let n = Math.floor(random() * 3); n > 0 && links.length > 0; n--) {
+		const kind = Math.floor(random() * 6);
+		const i = Math.floor(random() * links.length);
+		if (kind === 0 && links.length > 1) [links[i], links[(i + 1) % links.length]] = [links[(i + 1) % links.length], links[i]];
+		else if (kind === 1) links.splice(i, 0, [links[i][0], pick(POOL)]);
+		else if (kind === 2) links.push([pick(POOL), pick(POOL)]);
+		else if (kind === 3) links[links.length - 1] = [links[links.length - 1][0], pick(names)];
+		else if (kind === 4) links.reverse();
+		else links.splice(i, 1);
+	}
+	const recase = random() < 0.2;
+	const shape = [type, links.map(([from, to]) => `${from}>${to}`).join(","), recase];
+	const answers = links.map(([from, to]) => cname(recase ? from.toUpperCase() : from, recase ? to.toLowerCase() : to));
+	const where = pick(["end", "end", "end", "start", "other", "none", "none"]);
+	if (where !== "none") {
+		const owner = where === "end" ? end : where === "start" ? NAME : "host.example.net.";
+		const record = random() < 0.8 ? a(recase ? owner.toUpperCase() : owner, "10.0.10.7", 1 + Math.floor(random() * 9)) : other(owner, 16);
+		answers.splice(Math.floor(random() * (answers.length + 1)), 0, record);
+	}
+	shape.push(where);
+	if (random() < 0.25) {
+		answers.splice(Math.floor(random() * (answers.length + 1)), 0, other(pick(POOL), 46));
+		shape.push("rrsig");
+	}
+	if (random() < 0.1) {
+		answers.splice(0, 0, other("example.net.", 39));
+		shape.push("dname");
+	}
+	const lastTarget = links.length > 0 ? links[links.length - 1][1] : null;
+	const next = pick([null, null, lastTarget, end, pick(POOL)]);
+	shape.push(next);
+	const rcode = pick([0, 0, 3]);
+	shape.push(rcode);
+	return { type, shape: JSON.stringify(shape), part: { rcode, answers, authorities: [], authenticated: false, next } };
+}
+
+/**
+ * The reference: written apart from the source, by position. The CNAMEs listed, in their order, must be exactly the links one after
+ * the other from the question's name; then `next`, or, with none, the records that are not CNAME, RRSIG or DNAME, must be at the end.
+ * @param {number} type
+ * @param {object} part
+ * @param {string | null} fault - a fault built into the reference, to show that the run finds a difference
+ * @returns {boolean} whether the part is well formed
+ */
+function reference(type, part, fault) {
+	const lower = (name) => name.toLowerCase();
+	const listed = part.answers.filter((record) => record.type === TYPE.CNAME);
+	if (type === TYPE.CNAME || type === TYPE.ANY) return part.next === null || (listed.length > 0 && lower(part.next) === lower(listed[listed.length - 1].data.target));
+	const route = [lower(NAME)];
+	for (const record of listed) route.push(lower(record.data.target));
+	for (let i = 0; i < listed.length; i++) {
+		// the i-th CNAME listed is owned by the i-th name of the route, unless the fault lets the order go
+		if (fault !== "order" && lower(listed[i].name) !== route[i]) return false;
+		if (fault === "order" && !route.includes(lower(listed[i].name))) return false;
+	}
+	if (new Set(route).size !== route.length) return false;
+	const end = route[route.length - 1];
+	if (part.next !== null) return listed.length > 0 && lower(part.next) === end;
+	if (fault === "owner" || listed.length === 0) return true;
+	return part.answers.every((record) => [TYPE.CNAME, 46, 39].includes(record.type) || lower(record.name) === end);
+}
+
+let memo = null;
+async function run() {
+	if (memo !== null) return memo;
+	const random = seeded(0xf1d20000);
+	const cases = [];
+	const shapes = new Set();
+	let refused = 0;
+	let faults = 0;
+	for (let i = 0; i < CASES; i++) {
+		const { type, shape, part } = draw(random);
+		shapes.add(shape);
+		const env = make();
+		const result = await fill(env, part, { type, lan: false, from: "203.0.113.9" });
+		const engine = result.status === "ok";
+		if (!engine) refused++;
+		faults += env.stats.fault;
+		cases.push({ type, shape, part, engine });
+	}
+	return (memo = { cases, shapes: shapes.size, refused, faults });
+}
+const differ = (data, fault) => data.cases.filter((one) => reference(one.type, one.part, fault) !== one.engine);
+
+describe("S5 fix2 point 3: 6,000 random parts against a reference written apart", () => {
+	it("fix2.3.7 the engine and the reference agree on every part, and each refusal is a fault", async () => {
+		const data = await run();
+		expect(differ(data, null).slice(0, 3).map((one) => one.shape)).toEqual([]);
+		expect(data.faults).toBe(data.refused);
+	});
+	it("fix2.3.8 the run draws many different shapes, and both refused and accepted parts are many", async () => {
+		const data = await run();
+		console.info(`RANDOM CASES ${data.shapes} different of ${CASES}, refused ${data.refused}`);
+		expect(data.shapes).toBeGreaterThan(500);
+		expect(data.refused).toBeGreaterThan(CASES * 0.1);
+		expect(CASES - data.refused).toBeGreaterThan(CASES * 0.1);
+	});
+	it("fix2.3.9 fault 1: a reference that lets the order of the CNAMEs go is found out", async () => {
+		const found = differ(await run(), "order");
+		console.info(`RANDOM FAULT 1 found in ${found.length} cases`);
+		expect(found.length).toBeGreaterThan(0);
+	});
+	it("fix2.3.10 fault 2: a reference that doesn't look at who owns the records is found out", async () => {
+		const found = differ(await run(), "owner");
+		console.info(`RANDOM FAULT 2 found in ${found.length} cases`);
+		expect(found.length).toBeGreaterThan(0);
+	});
+});
