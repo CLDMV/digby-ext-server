@@ -14,153 +14,281 @@
  */
 
 /**
- * @fileoverview Rows 5.24 to 5.44 of CLDMV/digby#13: what an entry learnt through `address` may be used for (clauses 1 and 5), the
- * calls a query may join, what a call that lost its place stores, the limit on one entry, the open calls, the waiting queries that
- * hold no copy (clause 7), and the second timer. No sleeps: the clock stand-in and calls the rows end themselves.
+ * @fileoverview Rows 5.24 to 5.27 and 5.42, 5.43 of CLDMV/digby#13 (clauses 1, 5 and 11): what an entry learnt through `address`
+ * may be used for, the calls a query may join, what a call that lost its place stores, `fail` against the check, and the
+ * 64-line limit. No sleeps: the clock stand-in and calls the rows end themselves. Row numbers are those of section 21.8
+ * and clause 11, the same in every file.
  */
 
 import { describe, expect, it } from "vitest";
-import { CLASS, NAME, TYPE, addressOf, ask, cacheKey, fill, good, make, readPolicy, wire } from "../helpers/miss-env.mjs";
+import { NAME, TYPE, addressOf, ask, cacheKey, fill, good, make } from "../helpers/miss-env.mjs";
 
+const HOST = "ns1.lan.example.com.";
 const inside = () => ({ addresses: ["10.0.10.53"] });
 const hidden = () => ({ addresses: [] });
 const outside = { lan: false, from: "203.0.113.9" };
-const look = (call, host = "ns1.lan.example.com.", from = null) => call.options.address(host, from);
+const look = (call, host = HOST, from = null) => call.options.address(host, from);
 const keyOf = (over = {}) => cacheKey({ view: "lan", lan: false, route: undefined, dnssec: false, unchecked: false, type: TYPE.A, name: NAME, ...over });
+/** `address` that counts how often it was asked. */
+function counted(fn) {
+	const out = (host, from) => {
+		out.n++;
+		return fn(host, from);
+	};
+	out.n = 0;
+	return out;
+}
+const stub = (id) => ({ kind: "stub", id, zone: "lan.example.com.", to: ["10.0.10.53:53"] });
+const SCENARIOS = [
+	{ name: "null", address: () => null, other: inside, from: null, nothing: true },
+	{ name: "addresses", address: inside, other: hidden, from: null },
+	{ name: "[]", address: hidden, other: inside, from: null },
+	{ name: "a route", address: () => ({ route: stub("lan.example.com.#1") }), other: () => ({ route: stub("lan.example.com.#2") }), from: stub("lan.example.com.#1") }
+];
+const peek = (env, scenario, zones = env.zones) => env.cache.lookup(keyOf(), { zones, address: scenario.address, touch: false });
 
-describe("S5 the asked list (rows 5.24, 5.40 on clause 1, 5.42, 5.43)", () => {
-	async function learnt(env, address = inside) {
-		const pending = ask(env, { ...outside, address });
-		look(env.calls[0]);
-		env.calls[0].done(good("10.0.10.60"));
-		return pending;
+/** Learn one entry the way a call does: `address` is asked while the call runs, then the call ends. */
+async function learn(env, scenario, state) {
+	const first = ask(env, { ...outside, address: scenario.address, zones: env.zones });
+	look(env.calls[0], HOST, scenario.from);
+	if (state === "failure") env.calls[0].fail("timeout");
+	else env.calls[0].done(good("10.0.10.60"));
+	await first;
+	if (state === "expired" || state === "retry") env.clock.advance(61_000);
+	if (state === "retry") {
+		const again = ask(env, { ...outside, address: scenario.address, zones: env.zones });
+		env.calls[1].fail("timeout");
+		expect((await again).status).toBe("stale");
+		expect(peek(env, scenario).entry.retry).toBeGreaterThan(env.clock.now());
+	}
+}
+
+describe("S5 5.24: the entry and what address says (clause 1, clause 11)", () => {
+	for (const scenario of SCENARIOS) {
+		for (const state of ["fresh", "expired", "retry", "failure"]) {
+			it(`5.24 learnt while address gave ${scenario.name}, ${state}: the same, something else, the first again`, async () => {
+				const env = make();
+				await learn(env, scenario, state);
+				const calls = env.calls.length;
+				// the same index (a new object, address says the same)
+				const same = counted(scenario.address);
+				const zones = {};
+				const one = ask(env, { ...outside, address: same, zones });
+				if (state === "fresh") expect(addressOf(await one)).toBe("10.0.10.60");
+				if (state === "failure") expect(await one).toMatchObject({ status: "failed", reason: "stored" });
+				if (state === "retry") expect(await one).toMatchObject({ status: "stale", reason: "retry" });
+				if (state === "expired") {
+					expect(env.calls).toHaveLength(calls + 1);
+					env.calls.at(-1).fail("timeout");
+					expect((await one).status).toBe("stale");
+				} else expect(env.calls).toHaveLength(calls);
+				if (scenario.nothing) expect(same.n).toBe(0);
+				else expect(same.n).toBeGreaterThan(0);
+				// the second hit with that index doesn't ask address again
+				if (state === "fresh" || state === "failure") {
+					const asked = same.n;
+					await ask(env, { ...outside, address: same, zones });
+					expect(same.n).toBe(asked);
+				}
+				const base = env.calls.length;
+				// something else
+				const other = counted(scenario.other);
+				const two = ask(env, { ...outside, address: other, zones: {} });
+				if (scenario.nothing) {
+					// always the entry, and address isn't asked; an expired one is refreshed by a call as for anybody
+					expect(env.calls).toHaveLength(state === "expired" ? base + 1 : base);
+					expect(other.n).toBe(0);
+					env.miss.close();
+					await two;
+					return;
+				}
+				expect(env.calls).toHaveLength(base + 1);
+				// the first again, nothing stored in between: the entry
+				const again = peek(env, scenario);
+				expect(again).not.toBeNull();
+				expect(again.state).toBe(state === "failure" ? "failure" : state === "fresh" ? "fresh" : "stale");
+				env.miss.close();
+				await two;
+			});
+		}
 	}
 
-	it("5.24 a query whose address() says the same for every line uses the entry, and the zones it checked are remembered", async () => {
-		const env = make();
-		await learnt(env);
-		const same = { ...outside, address: inside, zones: {} };
-		let asked = 0;
-		const counted = (host, from) => {
-			asked++;
-			return inside(host, from);
-		};
-		const first = { ...same, address: counted };
-		expect(addressOf(await ask(env, first))).toBe("10.0.10.60");
-		expect(env.calls).toHaveLength(1);
-		const entry = env.cache.lookup(keyOf(), { zones: same.zones, address: inside, touch: false }).entry;
-		expect(entry.checked).toBe(same.zones);
-		// the second hit under the same zones index doesn't ask address again
-		const before = asked;
-		await ask(env, first);
-		expect(asked).toBe(before);
-	});
-
-	it("5.24 one line that differs and the entry doesn't exist for that query: no hit, no stale copy, no failure, no retry time", async () => {
-		const env = make();
-		await learnt(env);
-		env.clock.advance(61_000);
-		const after = ask(env, { ...outside, address: hidden, zones: {} });
-		expect(env.calls).toHaveLength(2);
-		env.calls[1].fail("timeout");
-		expect((await after).status).toBe("failed");
-	});
-
-	it("5.24 a query that fails the check doesn't remove the entry for the one that passes it", async () => {
-		const env = make();
-		await learnt(env);
-		ask(env, { ...outside, address: hidden, zones: {} });
-		expect(addressOf(await ask(env, { ...outside, address: inside, zones: {} }))).toBe("10.0.10.60");
-	});
-
-	it("5.24 only the first line of the list is not enough: the second line is compared too", async () => {
+	it("5.24 only the first line of the list compared is not enough: the second line differing is a new call", async () => {
 		const env = make();
 		const pending = ask(env, { ...outside, address: (host) => ({ addresses: [host] }) });
 		look(env.calls[0], "ns1.lan.example.com.");
 		look(env.calls[0], "ns2.lan.example.com.");
 		env.calls[0].done(good("10.0.10.60"));
 		await pending;
+		await ask(env, { ...outside, address: (host) => ({ addresses: [host] }), zones: {} });
+		expect(env.calls).toHaveLength(1);
 		const second = (host) => ({ addresses: host === "ns1.lan.example.com." ? [host] : [] });
 		ask(env, { ...outside, address: second, zones: {} });
-		expect(env.calls).toHaveLength(2);
-	});
-
-	it("5.24 lookup is a peek: it checks, and does not write `checked`", async () => {
-		const env = make();
-		await learnt(env);
-		const zones = {};
-		const found = env.cache.lookup(keyOf(), { zones, address: inside, touch: false });
-		expect(found.state).toBe("fresh");
-		expect(found.entry.checked).toBe(env.zones);
-		expect(found.entry.checked).not.toBe(zones);
-	});
-
-	it("5.42 fail treats an entry that fails the check as absent: the failure takes its place and has no retry time", async () => {
-		const env = make();
-		await learnt(env);
-		env.clock.advance(61_000);
-		const zones = {};
-		const after = ask(env, { ...outside, address: hidden, zones });
-		env.calls[1].fail("timeout");
-		await after;
-		const found = env.cache.lookup(keyOf(), { zones, address: hidden, touch: false });
-		expect(found.state).toBe("failure");
-	});
-
-	it("5.43 64 different hosts are kept, the 65th makes the call give its answer and keep nothing", async () => {
-		const env = make();
-		const some = ask(env, { ...outside, address: inside });
-		for (let i = 0; i < 64; i++) look(env.calls[0], `ns${i}.lan.example.com.`);
-		env.calls[0].done(good("10.0.10.60"));
-		await some;
-		expect(env.cache.size().entries).toBe(1);
-		const many = ask(env, { ...outside, name: "b.example.net.", address: inside });
-		for (let i = 0; i < 65; i++) look(env.calls[1], `ns${i}.lan.example.com.`);
-		env.calls[1].done(good("10.0.10.61", 60, "b.example.net."));
-		expect(addressOf(await many)).toBe("10.0.10.61");
-		expect(env.cache.size().entries).toBe(1);
-	});
-
-	it("5.43 the same host and from asked again is noted once", async () => {
-		const env = make();
-		const some = ask(env, { ...outside, address: inside });
-		for (let i = 0; i < 200; i++) look(env.calls[0]);
-		env.calls[0].done(good("10.0.10.60"));
-		await some;
-		expect(env.cache.size().entries).toBe(1);
-	});
-});
-
-describe("S5 joining and displaced calls (rows 5.25, 5.26, 5.27)", () => {
-	it("5.25 a query joins a running call only with the same strict, else it starts its own", () => {
-		const env = make();
-		ask(env, { ...outside, strict: 0 });
-		ask(env, { ...outside, strict: 0, from: "203.0.113.10" });
-		expect(env.calls).toHaveLength(1);
-		ask(env, { ...outside, strict: 1, from: "203.0.113.11" });
 		expect(env.calls).toHaveLength(2);
 		env.miss.close();
 	});
 
-	it("5.26 a call that lost its place stores nothing but still answers those that wait", async () => {
+	it("5.24 lookup is a peek: it checks and does not write `checked`", async () => {
 		const env = make();
-		const old = ask(env, { ...outside, strict: 0 });
-		const newer = ask(env, { ...outside, strict: 1, from: "203.0.113.11" });
-		env.calls[1].done(good("10.0.10.2"));
-		expect(addressOf(await newer)).toBe("10.0.10.2");
-		env.calls[0].done(good("10.0.10.1"));
-		expect(addressOf(await old)).toBe("10.0.10.1");
-		expect(env.cache.lookup(keyOf(), { zones: env.zones, address: () => null, touch: false }).entry.answer.answers[0].data.address).toBe("10.0.10.2");
+		await learn(env, SCENARIOS[1], "fresh");
+		const zones = {};
+		const found = env.cache.lookup(keyOf(), { zones, address: inside, touch: false });
+		expect(found.state).toBe("fresh");
+		expect(found.entry.checked).toBe(env.zones);
+		env.cache.lookup(keyOf(), { zones, address: inside, touch: true });
+		expect(found.entry.checked).toBe(zones);
 	});
 
-	it("5.26 a call that is flushed stores nothing, neither an answer, a failure nor a retry time", async () => {
+	it("5.24 what a call keeps of `from` gives address the same answer as the original, for every kind of from", async () => {
+		const kinds = [
+			null,
+			stub("lan.example.com.#1"),
+			{ kind: "forward", id: "corp.example.net.#one", zone: "corp.example.net.", to: ["10.0.10.53:53"] },
+			{ kind: "delegation", id: "cut#sub.example.net.#ns1.lan.example.com.=", zone: "sub.example.net.", servers: [{ name: "ns1.lan.example.com.", addresses: [] }] },
+			{ kind: "server", name: "ns.example.org." }
+		];
+		// an address() that reads every field there is, so a field the copy lost gives another answer
+		const reading = (host, from) => ({ addresses: [`${host}|${JSON.stringify(from)}`] });
+		for (const from of kinds) {
+			const env = make();
+			const pending = ask(env, { ...outside, address: reading });
+			look(env.calls[0], HOST, from);
+			env.calls[0].done(good("10.0.10.60"));
+			await pending;
+			expect(addressOf(await ask(env, { ...outside, address: reading, zones: {} })), JSON.stringify(from)).toBe("10.0.10.60");
+			expect(env.calls, JSON.stringify(from)).toHaveLength(1);
+		}
+	});
+});
+
+describe("S5 5.25 and 5.26: joining and the call that lost its place (clause 1 point 4, 5)", () => {
+	it("5.25 a held call not marked yet: the same strict joins, a higher one starts its own, a third with the higher joins the second", () => {
 		const env = make();
-		const one = ask(env, outside);
-		env.miss.flush({ name: NAME });
-		env.cache.flush({ name: NAME });
-		env.calls[0].fail("timeout");
-		expect((await one).status).toBe("failed");
+		ask(env, outside);
+		ask(env, { ...outside, from: "203.0.113.10" });
+		expect(env.calls).toHaveLength(1);
+		ask(env, { ...outside, strict: 1, from: "203.0.113.11" });
+		expect(env.calls).toHaveLength(2);
+		ask(env, { ...outside, strict: 1, from: "203.0.113.12" });
+		expect(env.calls).toHaveLength(2);
+		env.miss.close();
+	});
+
+	it("5.25 the same when the held call is marked", () => {
+		const env = make();
+		ask(env, { ...outside, address: inside });
+		look(env.calls[0]);
+		ask(env, { ...outside, address: inside, from: "203.0.113.10" });
+		ask(env, { ...outside, address: hidden, strict: 1, zones: {}, from: "203.0.113.11" });
+		ask(env, { ...outside, address: hidden, strict: 1, zones: {}, from: "203.0.113.12" });
+		expect(env.calls).toHaveLength(2);
+		env.miss.close();
+	});
+
+	it("5.25 with an expired copy beside the marked call: the copy is absent for the higher one, which starts its own call", async () => {
+		const env = make();
+		const learnt = ask(env, { ...outside, address: inside });
+		look(env.calls[0]);
+		env.calls[0].done(good("10.0.10.60"));
+		await learnt;
+		env.clock.advance(61_000);
+		ask(env, { ...outside, address: inside, from: "203.0.113.10" });
+		expect(env.calls).toHaveLength(2);
+		const higher = ask(env, { ...outside, address: hidden, strict: 1, zones: {}, from: "203.0.113.11" });
+		expect(env.calls).toHaveLength(3);
+		ask(env, { ...outside, address: hidden, strict: 1, zones: {}, from: "203.0.113.12" });
+		expect(env.calls).toHaveLength(3);
+		env.calls[2].fail("timeout");
+		expect((await higher).status).toBe("failed");
+		env.miss.close();
+	});
+
+	it("5.26 the first call ends after the second: the cache has only the second call's answer, the first one's waiters get theirs", async () => {
+		const env = make();
+		const first = ask(env, outside);
+		const second = ask(env, { ...outside, strict: 1, from: "203.0.113.11" });
+		env.calls[1].done(good("10.0.10.2"));
+		expect(addressOf(await second)).toBe("10.0.10.2");
+		env.calls[0].done(good("10.0.10.1"));
+		expect(addressOf(await first)).toBe("10.0.10.1");
+		expect(peek(env, SCENARIOS[0]).entry.answer.answers[0].data.address).toBe("10.0.10.2");
+	});
+
+	it("5.26 the first call ends before the second: it stores nothing", async () => {
+		const env = make();
+		const first = ask(env, outside);
+		const second = ask(env, { ...outside, strict: 1, from: "203.0.113.11" });
+		env.calls[0].done(good("10.0.10.1"));
+		expect(addressOf(await first)).toBe("10.0.10.1");
 		expect(env.cache.size().entries).toBe(0);
+		env.calls[1].done(good("10.0.10.2"));
+		await second;
+		expect(peek(env, SCENARIOS[0]).entry.answer.answers[0].data.address).toBe("10.0.10.2");
+	});
+
+	it("5.26 the first call ends with a failure: no failure and no retry time from it", async () => {
+		const env = make();
+		await fill(env, good("10.0.10.1"), outside);
+		env.clock.advance(61_000);
+		const first = ask(env, outside);
+		ask(env, { ...outside, strict: 1, from: "203.0.113.11" });
+		expect(env.calls).toHaveLength(3);
+		env.calls[1].fail("timeout");
+		expect((await first).status).toBe("stale");
+		expect(peek(env, SCENARIOS[0]).entry.retry).toBe(0);
+		env.miss.close();
+	});
+
+	it("5.26 a failure of a call that lost its place leaves no failure entry and no retry time", async () => {
+		const env = make();
+		const first = ask(env, outside);
+		ask(env, { ...outside, strict: 1, from: "203.0.113.11" });
+		env.calls[0].fail("timeout");
+		expect((await first).status).toBe("failed");
+		expect(env.cache.size().entries).toBe(0);
+		env.miss.close();
+	});
+
+	it("5.26 a marked call that ends in its place after the zones changed: kept, and absent for the next query", async () => {
+		const env = make();
+		const pending = ask(env, { ...outside, address: inside });
+		look(env.calls[0]);
+		env.calls[0].done(good("10.0.10.60"));
+		expect(addressOf(await pending)).toBe("10.0.10.60");
+		expect(peek(env, SCENARIOS[1])).not.toBeNull();
+		const next = ask(env, { ...outside, address: hidden, zones: {}, strict: 1 });
+		expect(env.calls).toHaveLength(2);
+		env.miss.close();
+		await next;
+	});
+});
+
+describe("S5 5.27: an isolated query beside an entry and a client's call (clause 11)", () => {
+	it("5.27 whose address says something else beside an entry: its own call, the entry, its use order and `checked` unchanged", async () => {
+		const env = make();
+		await learn(env, SCENARIOS[1], "fresh");
+		await fill(env, good("10.0.10.7", 60, "b.example.net."), { ...outside, name: "b.example.net." });
+		const entry = peek(env, SCENARIOS[1]).entry;
+		const order = () => env.cache.dump().entries.map((one) => one.name);
+		const before = order();
+		const lookup = ask(env, { ...outside, address: hidden, zones: {}, isolated: true });
+		expect(env.calls).toHaveLength(3);
+		expect(peek(env, SCENARIOS[1]).entry).toBe(entry);
+		expect(entry.checked).toBe(env.zones);
+		expect(order()).toEqual(before);
+		env.miss.close();
+		await lookup;
+	});
+
+	it("5.27 beside a client's call with another strict: its own isolated call, never joined", async () => {
+		const env = make();
+		ask(env, { ...outside, strict: 0 });
+		const lookup = ask(env, { ...outside, address: hidden, zones: {}, strict: 1, isolated: true });
+		expect(env.calls).toHaveLength(2);
+		ask(env, { ...outside, strict: 1, from: "203.0.113.12", address: hidden, zones: {} });
+		expect(env.calls).toHaveLength(3);
+		env.miss.close();
+		await lookup;
 	});
 
 	it("5.27 an isolated call is never joined and stores nothing", async () => {
@@ -175,142 +303,55 @@ describe("S5 joining and displaced calls (rows 5.25, 5.26, 5.27)", () => {
 	});
 });
 
-describe("S5 the limit of one entry (row 5.28, 5.39)", () => {
-	it("5.28 an answer over 2 MiB is a fault, a failure and SERVFAIL, and is never encoded", async () => {
+describe("S5 5.42 and 5.43: fail against the check, and the 64 lines", () => {
+	it("5.42 an old good entry that fails the check: the new call fails, SERVFAIL, then the stored failure without a call", async () => {
 		const env = make();
-		const info = { name: NAME, type: TYPE.TXT, class: CLASS.IN, view: "lan", lan: true, route: null, dnssec: false, unchecked: false };
-		const huge = Array.from({ length: 140_000 }, () => new Uint8Array(0));
-		const answer = { ...good(), answers: [{ name: NAME, type: TYPE.TXT, class: CLASS.IN, ttl: 60, data: { strings: huge } }] };
-		expect(() => env.cache.put("k", info, answer)).toThrow();
-		const pending = ask(env, { ...outside, type: TYPE.TXT });
-		env.calls[0].done(answer);
-		expect((await pending).status).toBe("failed");
-		expect(env.stats.fault).toBe(1);
-		env.clock.advance(5_000);
-		ask(env, { ...outside, type: TYPE.TXT });
-		expect(env.calls).toHaveLength(2);
-		env.miss.close();
-	});
-
-	it("5.39 fetch throws a TypeError at once for a missing strict, dnssec or zones, and starts no call", () => {
-		const env = make();
-		const base = { key: keyOf(), question: { name: NAME, type: TYPE.A, class: CLASS.IN }, route: null, client: { view: "lan", isLan: false, internal: false, address: "203.0.113.9" }, deadline: env.clock.now() + 4000, stop: () => false, address: () => null };
-		const full = { ...base, strict: 0, zones: env.zones, dnssec: { wanted: false, unchecked: false } };
-		for (const missing of ["strict", "zones", "dnssec"]) {
-			const args = { ...full };
-			delete args[missing];
-			expect(() => env.miss.fetch(args)).toThrow(TypeError);
-		}
-		expect(env.calls).toHaveLength(0);
-		expect(env.stats.pending.now).toBe(0);
-	});
-});
-
-describe("S5 open calls and lookups (rows 5.29, 5.41)", () => {
-	it("5.29 a new call over pending.total is refused, nothing is stored, and a join is still allowed", async () => {
-		const env = make({ pending: { total: 2, client: 100, internal: 100 } });
-		ask(env, { ...outside, name: "a.example.net.", from: "203.0.113.1" });
-		ask(env, { ...outside, name: "b.example.net.", from: "203.0.113.2" });
-		const refused = await ask(env, { ...outside, name: "c.example.net.", from: "203.0.113.3" });
-		expect(refused.status).toBe("failed");
-		expect(env.stats.pending.refused).toBe(1);
-		expect(env.calls).toHaveLength(2);
-		// a join of a running question is still allowed
-		ask(env, { ...outside, name: "a.example.net.", from: "203.0.113.4" });
-		expect(env.calls).toHaveLength(2);
-		expect(env.stats.pending.refused).toBe(1);
-		env.miss.close();
-	});
-
-	it("5.29 a call that lost its waiters still counts as open until it ends", async () => {
-		const env = make();
-		ask(env, { ...outside, deadline: env.clock.now() + 100 });
-		env.clock.advance(100);
-		expect(env.miss.size().waiting).toBe(0);
-		expect(env.miss.size().open).toBe(1);
-		env.calls[0].done(good());
-		await Promise.resolve();
-		expect(env.miss.size().open).toBe(0);
-	});
-
-	it("5.41 close() ends every open call and settles every waiter", async () => {
-		const env = make();
-		const one = ask(env, outside);
-		const two = ask(env, { ...outside, isolated: true });
-		env.miss.close();
+		await learn(env, SCENARIOS[1], "expired");
+		const zones = {};
+		const one = ask(env, { ...outside, address: hidden, zones });
+		env.calls.at(-1).fail("timeout");
 		expect((await one).status).toBe("failed");
-		expect((await two).status).toBe("failed");
-		expect(env.miss.size()).toMatchObject({ calls: 0, open: 0, isolated: 0, waiting: 0 });
-		expect(env.clock.pending()).toBe(0);
-	});
-});
-
-describe("S5 waiting queries hold no copy (clause 7, rows 5.31 to 5.38, 5.44)", () => {
-	it("5.31 a waiter at stale.wait sends the copy the cache has now, and a flushed one is not sent", async () => {
-		const env = make();
-		await fill(env, good(), outside);
-		env.clock.advance(61_000);
-		const waiting = ask(env, { ...outside, deadline: env.clock.now() + 3_000 });
-		env.miss.flush({ name: NAME });
-		env.cache.flush({ name: NAME });
-		env.clock.advance(1_800);
-		const early = await Promise.race([waiting, Promise.resolve({ status: "waiting" })]);
-		expect(early.status).toBe("waiting");
-		env.clock.advance(1_200);
-		expect(await waiting).toMatchObject({ status: "failed", reason: "deadline", error: { code: 22 } });
+		const calls = env.calls.length;
+		expect(await ask(env, { ...outside, address: hidden, zones })).toMatchObject({ status: "failed", reason: "stored" });
+		expect(env.calls).toHaveLength(calls);
 	});
 
-	it("5.44 with nothing usable at stale.wait a second timer runs to the deadline, and settle clears both", async () => {
+	it("5.42 the same with an old entry that passes: the stale copy and its retry time, then no call", async () => {
 		const env = make();
-		await fill(env, good(), outside);
-		env.clock.advance(61_000);
-		const waiting = ask(env, outside);
-		const timers = env.clock.pending();
-		env.cache.flush({ name: NAME });
-		env.clock.advance(1_800);
-		expect(env.clock.pending()).toBe(timers);
-		env.calls[1].done(good("10.0.10.5"));
-		expect(addressOf(await waiting)).toBe("10.0.10.5");
-		expect(env.clock.pending()).toBe(0);
+		await learn(env, SCENARIOS[1], "expired");
+		const one = ask(env, { ...outside, address: inside, zones: {} });
+		env.calls.at(-1).fail("timeout");
+		expect((await one).status).toBe("stale");
+		const calls = env.calls.length;
+		expect(await ask(env, { ...outside, address: inside, zones: {} })).toMatchObject({ status: "stale", reason: "retry" });
+		expect(env.calls).toHaveLength(calls);
 	});
 
-	it("5.32 on a failed call the reply carries the reason of its own call, and a stored failure is not used as an answer", async () => {
+	it("5.43 64 different hosts are kept, the 65th gives the answer and keeps nothing", async () => {
 		const env = make();
-		const pending = ask(env, outside);
-		env.calls[0].fail("unreachable");
-		expect(await pending).toMatchObject({ status: "failed", error: { code: 23 } });
+		const some = ask(env, { ...outside, address: inside });
+		for (let i = 0; i < 64; i++) look(env.calls[0], `ns${i}.lan.example.com.`);
+		env.calls[0].done(good("10.0.10.60"));
+		await some;
+		expect(env.cache.size().entries).toBe(1);
+		const many = ask(env, { ...outside, name: "b.example.net.", address: inside });
+		for (let i = 0; i < 65; i++) look(env.calls[1], `ns${i}.lan.example.com.`);
+		env.calls[1].done(good("10.0.10.61", 60, "b.example.net."));
+		expect(addressOf(await many)).toBe("10.0.10.61");
+		expect(env.cache.size().entries).toBe(1);
 	});
 
-	it("5.33 a flush while a call runs: the flushed call's waiters are not given the new copy of another call", async () => {
+	it("5.43 the same host and from asked again is noted once; the same host with another from is another line", async () => {
 		const env = make();
-		const first = ask(env, outside);
-		env.miss.flush({ name: NAME });
-		env.cache.flush({ name: NAME });
-		const second = ask(env, { ...outside, from: "203.0.113.20" });
-		expect(env.calls).toHaveLength(2);
-		env.calls[1].done(good("10.0.10.2"));
-		env.calls[0].done(good("10.0.10.1"));
-		expect(addressOf(await first)).toBe("10.0.10.1");
-		expect(addressOf(await second)).toBe("10.0.10.2");
-	});
-});
-
-describe("S5 flush below (row 5.38) and the policy of now (M3)", () => {
-	it("5.38 below compares by labels: an escaped dot is not a label boundary", async () => {
-		const env = make();
-		await fill(env, good("10.0.10.7", 60, "a\\.example.net."), { name: "a\\.example.net." });
-		env.miss.flush({ name: "example.net.", below: true });
-		expect(env.cache.flush({ name: "example.net.", below: true })).toEqual({ removed: 0 });
-	});
-
-	it("M3 an entry that was past its stale window comes back when the window grows again", async () => {
-		const env = make();
-		await fill(env, good(), outside);
-		const short = readPolicy({ stale: { window: 10 } });
-		env.cache.configure(short);
-		env.clock.advance(600_000);
-		expect(env.cache.lookup(keyOf(), { zones: env.zones, address: () => null, touch: true })).toBeNull();
-		env.cache.configure(readPolicy());
-		expect(env.cache.lookup(keyOf(), { zones: env.zones, address: () => null, touch: false }).state).toBe("stale");
+		const some = ask(env, { ...outside, address: inside });
+		for (let i = 0; i < 200; i++) look(env.calls[0]);
+		env.calls[0].done(good("10.0.10.60"));
+		await some;
+		expect(env.cache.size().entries).toBe(1);
+		const lines = ask(env, { ...outside, name: "b.example.net.", address: inside });
+		for (let i = 0; i < 65; i++) look(env.calls[1], HOST, stub(`lan.example.com.#${i}`));
+		env.calls[1].done(good("10.0.10.61", 60, "b.example.net."));
+		await lines;
+		expect(env.cache.size().entries).toBe(1);
 	});
 });

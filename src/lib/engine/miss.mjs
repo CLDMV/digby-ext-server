@@ -111,14 +111,22 @@ function readRejection(err) {
 }
 
 /**
- * What a call may keep of the `from` it passed to `address`: enough for the engine to ask again.
- * @param {{ kind?: string, zone?: string, name?: string, id?: string } | null | undefined} from
- * @returns {object | null}
+ * A copy of what `address` was given as `from`, deep for plain objects and lists and cut at 8 levels: whatever `address` may
+ * read from it is kept, so asking again with the copy gives the same answer as with the original (clause 1). Functions are left out.
+ * @param {unknown} value
+ * @param {number} [depth]
+ * @returns {unknown}
  */
-function copyFrom(from) {
-	if (from === null || from === undefined) return null;
-	const out = { kind: from.kind };
-	for (const field of ["zone", "name", "id"]) if (typeof from[field] === "string") out[field] = from[field];
+function copyFrom(value, depth = 0) {
+	if (value === null || value === undefined) return null;
+	if (typeof value !== "object") return typeof value === "function" ? undefined : value;
+	if (depth >= 8) return null;
+	if (Array.isArray(value)) return value.map((item) => copyFrom(item, depth + 1) ?? null);
+	const out = {};
+	for (const key of Object.keys(value)) {
+		const copy = copyFrom(value[key], depth + 1);
+		if (copy !== undefined) out[key] = copy;
+	}
 	return out;
 }
 
@@ -277,8 +285,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 		if (call.done || call.overflow) return;
 		const said = cache.said(result);
 		if (said === null) return;
-		const own = from === null || from === undefined ? "" : `${from.kind}|${from.zone ?? ""}|${from.name ?? ""}|${from.id ?? ""}`;
-		const id = `${host}\n${own}`;
+		const id = `${host}\n${from === null || from === undefined ? "" : JSON.stringify(copyFrom(from))}`;
 		if (call.asked.has(id)) return;
 		if (call.asked.size >= ASKED_LIMIT) {
 			call.overflow = true;

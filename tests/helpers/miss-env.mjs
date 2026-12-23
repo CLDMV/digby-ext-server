@@ -48,12 +48,12 @@ export function make(policy) {
 }
 
 export function ask(env, over = {}) {
-	const { name = NAME, type = TYPE.A, view = "lan", lan = true, from = "10.0.10.50", route = null, dnssec = { wanted: false, unchecked: false }, address = () => null, ...rest } = over;
+	const { name = NAME, type = TYPE.A, view = "lan", lan = true, from = "10.0.10.50", internal = false, route = null, dnssec = { wanted: false, unchecked: false }, address = () => null, ...rest } = over;
 	return env.miss.fetch({
 		key: cacheKey({ view, lan, route: route?.id, dnssec: dnssec.wanted, unchecked: dnssec.unchecked, type, name }),
 		question: { name, type, class: CLASS.IN },
 		route,
-		client: { view, isLan: lan, internal: false, address: from },
+		client: { view, isLan: lan, internal, address: from },
 		deadline: env.clock.now() + env.policy.pending.deadline,
 		stop: () => false,
 		address,
