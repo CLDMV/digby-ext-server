@@ -22,6 +22,9 @@
 
 const TYPE_CNAME = 5;
 const TYPE_SOA = 6;
+const TYPE_DNAME = 39;
+const TYPE_RRSIG = 46;
+const TYPE_ANY = 255;
 /** Lookups that may ask servers at once (section 8.2). */
 const ISOLATED_LIMIT = 20;
 /** The most different questions to `address` one call may note (clause 1). A call that asked more keeps nothing. */
@@ -70,11 +73,45 @@ function fold(name) {
 }
 
 /**
- * Check an answer for the shape of section 3.3.
- * @param {unknown} answer
+ * Whether the CNAMEs of a part are ONE chain in order from the question's name (section 3.3, 21.7), for a question of any type but CNAME
+ * and ANY. Each CNAME's owner is where the one before it ended, no name is visited twice, and `next` is where the chain ended. With
+ * no `next`, the records that are not CNAME, RRSIG or DNAME belong to the end of the chain, when there is a chain: so a name of ours
+ * can't be given an address that the chain never reached. Letter case doesn't matter.
+ * @param {object[]} answers
+ * @param {string} name - the question's name
+ * @param {unknown} next
  * @returns {boolean}
  */
-function wellFormed(answer) {
+function chained(answers, name, next) {
+	let current = fold(name);
+	const seen = new Set([current]);
+	let links = 0;
+	for (const record of answers) {
+		if (typeof record.name !== "string") return false;
+		if (record.type !== TYPE_CNAME) continue;
+		if (fold(record.name) !== current) return false;
+		const target = fold(record.data.target);
+		if (seen.has(target)) return false;
+		seen.add(target);
+		current = target;
+		links++;
+	}
+	if (next !== null && next !== undefined) return typeof next === "string" && links > 0 && fold(next) === current;
+	if (links === 0) return true;
+	for (const record of answers) {
+		if (record.type === TYPE_CNAME || record.type === TYPE_RRSIG || record.type === TYPE_DNAME) continue;
+		if (fold(record.name) !== current) return false;
+	}
+	return true;
+}
+
+/**
+ * Check an answer for the shape of section 3.3.
+ * @param {unknown} answer
+ * @param {{ name: string, type: number }} question
+ * @returns {boolean}
+ */
+function wellFormed(answer, question) {
 	if (answer === null || typeof answer !== "object") return false;
 	const { rcode, answers, authorities, next } = answer;
 	if (!Number.isInteger(rcode) || rcode < 0 || rcode > 4095) return false;
@@ -94,6 +131,7 @@ function wellFormed(answer) {
 			}
 		}
 	}
+	if (question.type !== TYPE_CNAME && question.type !== TYPE_ANY) return chained(answers, question.name, next);
 	if (next === null || next === undefined) return true;
 	return typeof next === "string" && last !== null && fold(next) === fold(last);
 }
@@ -243,27 +281,45 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 		const asked = call.overflow || call.asked.size > 0 ? [...call.asked.values()] : null;
 		const detail = { asked, zones: call.zones, address: call.address };
 		let entry = null;
-		if (outcome.answer !== undefined) {
-			try {
-				entry = stores ? cache.put(call.key, call.info, outcome.answer, detail) : cache.transient(call.info, outcome.answer, detail);
-			} catch {
-				// An answer that passed the shape check but can't be kept (over the limit of one entry) is a fault: the queries get a failure.
-				if (!call.isolated) stats.fault++;
-				outcome = { why: { code: null, error: null, message: null } };
+		let faulted = false;
+		// Whatever the cache throws, the queries waiting on this call get their result (stale answer or failure) and the fault is counted once.
+		try {
+			if (outcome.answer !== undefined) {
+				try {
+					entry = stores ? cache.put(call.key, call.info, outcome.answer, detail) : cache.transient(call.info, outcome.answer, detail);
+				} catch {
+					// An answer that passed the shape check but can't be kept (over the limit of one entry) is a fault: the queries get a failure.
+					if (!call.isolated) stats.fault++;
+					faulted = true;
+					outcome = { why: { code: null, error: null, message: null } };
+				}
 			}
+			// the list of what was asked can pass the size limit of an entry, so this can throw too
+			if (entry === null && stores && !outcome.closing) cache.fail(call.key, call.info, outcome.why.error, detail);
+		} catch {
+			entry = null;
+			if (!call.isolated && !faulted) stats.fault++;
 		}
-		if (entry === null && stores && !outcome.closing) cache.fail(call.key, call.info, outcome.why.error, detail);
 		const waiters = [...call.waiters];
 		call.waiters.clear();
 		for (const waiter of waiters) {
 			if (outcome.closing) settle(waiter, failed(null, "closed"));
-			else settle(waiter, entry !== null ? ok(entry) : failure(waiter, outcome.why));
+			else settle(waiter, entry !== null ? ok(entry) : answerFor(waiter, outcome.why));
+		}
+	}
+
+	/** What a waiter gets when the call has no good entry: its failure, and a failure of `failure` itself is no reason to leave it waiting. */
+	function answerFor(waiter, why) {
+		try {
+			return failure(waiter, why);
+		} catch {
+			return failed(why.error, "failed", { code: why.code, message: why.message });
 		}
 	}
 
 	function onAnswer(call, answer) {
 		if (call.done) return;
-		if (!wellFormed(answer)) {
+		if (!wellFormed(answer, call.info)) {
 			// a lookup raises no counter (section 12.3)
 			if (!call.isolated) stats.fault++;
 			finish(call, { why: { code: null, error: null, message: null } });
