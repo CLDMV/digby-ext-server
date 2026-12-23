@@ -1,0 +1,285 @@
+/**
+ *
+ *	@Project: @cldmv/digby-ext-server
+ *	@Filename: src/lib/engine/session.mjs
+ *	@Date: 2026-12-23T12:25:13-08:00 (1798057513)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-23T12:25:13-08:00 (1798057513)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview DNS over one TCP stream (CLDMV/digby#13, section 7.7). `createSession` runs a Node `Duplex` against an engine
+ * channel: the stream's octets go through one framer, the messages wait in a list, and each is started only while fewer than
+ * `tcp.pipeline` are unanswered and the last `write()` did not return false. The stream is read only while that list is empty,
+ * so a connection holds one chunk of input and at most `tcp.pipeline` queries in flight. Replies are written as they finish,
+ * each in one write with its 2-octet length. No socket, no `node:` import: the stream, the wire surface, the timers and the
+ * clock are given.
+ */
+
+/** Messages started in one turn; the rest wait for `timers.set(next, 0)`. */
+const TURN = 64;
+/** Used only when the policy has no `tcp` setting. */
+const PIPELINE = 64;
+const IDLE = 10_000;
+
+/**
+ * @param {object} args
+ * @param {import("node:stream").Duplex} args.stream
+ * @param {{ address: string, port: number }} args.from - the client
+ * @param {{ address: string, port: number }} args.to - the listener's own address
+ * @param {string|null} args.listener
+ * @param {{ open: Function }} args.engine
+ * @param {{ framer: { create: Function }, tcp: { frame: Function } }} args.wire
+ * @param {object|(() => object)} args.policy - the policy, or a function that gives the current one; `tcp.pipeline` and `tcp.idle` are read each time they are needed
+ * @param {{ set: Function, clear: Function }} args.timers
+ * @param {{ now: () => number }} [args.clock] - for the time a partial message has used; `performance.now()` by default
+ * @returns {{ close: () => void, size: () => { unanswered: number, list: number, timers: number, stream: boolean } }}
+ */
+export function createSession({ stream, from, to, listener, engine, wire, policy, timers, clock = null }) {
+	const now = clock === null ? () => performance.now() : () => clock.now();
+	const framer = wire.framer.create();
+	const tcp = () => {
+		const value = typeof policy === "function" ? policy() : policy;
+		return value?.tcp ?? {};
+	};
+	const pipeline = () => tcp().pipeline ?? PIPELINE;
+	const idle = () => tcp().idle ?? IDLE;
+
+	/** @type {Uint8Array[]} */
+	let list = [];
+	let head = 0;
+	let unanswered = 0;
+	let blocked = false;
+	let ended = false;
+	let dead = false;
+	let finished = false;
+	let pumping = false;
+	let again = false;
+	let nextTimer = null;
+	// the partial message: octets received that no framed message has used yet
+	let received = 0;
+	let consumed = 0;
+	let partial = false;
+	let spent = 0;
+	let since = null;
+	let idleTimer = null;
+
+	const receive = engine.open({ listener, transport: "tcp", send });
+
+	/** One reply: framed, one write. True when accepted, also when `write()` says the stream is full. */
+	function send(bytes) {
+		if (dead || stream === null) return false;
+		try {
+			if (stream.destroyed || !stream.writable) return false;
+			const ok = stream.write(wire.tcp.frame(bytes));
+			if (ok === false) blocked = true;
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	const listLength = () => list.length - head;
+	const canStart = () => unanswered < pipeline() && !blocked;
+	const reading = () => !ended && !dead && listLength() === 0 && canStart();
+
+	/** The idle timer runs only while a partial message waits and the session reads. */
+	function syncTimer() {
+		const run = partial && reading();
+		if (run && since === null) {
+			since = now();
+			idleTimer = timers.set(expire, Math.max(0, idle() - spent));
+		} else if (!run && since !== null) {
+			spent += now() - since;
+			since = null;
+			timers.clear(idleTimer);
+			idleTimer = null;
+		}
+	}
+
+	function expire() {
+		idleTimer = null;
+		since = null;
+		const target = stream;
+		teardown();
+		if (target !== null) target.destroy();
+	}
+
+	/** Frame a chunk and put its messages on the list. */
+	function ingest(chunk) {
+		received += chunk.length;
+		const frames = framer.push(chunk);
+		for (const frame of frames) consumed += 2 + frame.length;
+		const wasPartial = partial;
+		partial = received - consumed > 0;
+		// the time this message has used so far; a new message starts at zero
+		if (since !== null) {
+			spent += now() - since;
+			timers.clear(idleTimer);
+			idleTimer = null;
+			since = null;
+		}
+		if (frames.length > 0 || !wasPartial) spent = 0;
+		if (head > 0 && head === list.length) {
+			list = [];
+			head = 0;
+		}
+		for (const frame of frames) list.push(frame);
+	}
+
+	function start(message) {
+		unanswered++;
+		let out;
+		try {
+			out = receive(message, from, to);
+		} catch {
+			out = undefined;
+		}
+		if (out !== undefined && out !== null && typeof out.then === "function") {
+			out.then(settled, settled);
+			return;
+		}
+		unanswered--;
+	}
+
+	function settled() {
+		unanswered--;
+		if (!dead) pump();
+	}
+
+	function pump() {
+		if (dead) return;
+		if (pumping) {
+			again = true;
+			return;
+		}
+		pumping = true;
+		try {
+			let started = 0;
+			do {
+				again = false;
+				started = work(started);
+			} while (again && !dead);
+		} finally {
+			pumping = false;
+		}
+		if (!dead) {
+			syncTimer();
+			if (ended && listLength() === 0 && unanswered === 0) finish();
+		}
+	}
+
+	function work(started) {
+		while (!dead) {
+			if (listLength() > 0) {
+				if (nextTimer !== null || !canStart()) break;
+				if (started >= TURN) {
+					nextTimer = timers.set(() => {
+						nextTimer = null;
+						pump();
+					}, 0);
+					break;
+				}
+				const message = list[head];
+				list[head++] = undefined;
+				if (head === list.length) {
+					list = [];
+					head = 0;
+				}
+				started++;
+				start(message);
+				continue;
+			}
+			if (ended || !canStart()) break;
+			let chunk;
+			try {
+				chunk = stream.read();
+			} catch {
+				chunk = null;
+			}
+			if (chunk === null) break;
+			ingest(chunk);
+		}
+		return started;
+	}
+
+	function onReadable() {
+		pump();
+	}
+
+	function onEnd() {
+		ended = true;
+		partial = false;
+		pump();
+	}
+
+	function onDrain() {
+		blocked = false;
+		pump();
+	}
+
+	function onClose() {
+		teardown();
+	}
+
+	/** The end of a session that was answered in full: end the stream and let go of it. */
+	function finish() {
+		if (finished) return;
+		finished = true;
+		const target = stream;
+		teardown();
+		try {
+			if (target !== null && !target.destroyed && target.writable) target.end();
+		} catch {
+			// a stream that cannot end is already gone
+		}
+	}
+
+	/** Let go of everything: the list, the timers, the listeners and the stream. */
+	function teardown() {
+		if (dead) return;
+		dead = true;
+		list = [];
+		head = 0;
+		if (nextTimer !== null) timers.clear(nextTimer);
+		if (idleTimer !== null) timers.clear(idleTimer);
+		nextTimer = null;
+		idleTimer = null;
+		since = null;
+		const target = stream;
+		stream = null;
+		if (target !== null) {
+			target.off("readable", onReadable);
+			target.off("end", onEnd);
+			target.off("drain", onDrain);
+			target.off("close", onClose);
+			target.off("error", onClose);
+			// an error after we let go is the stream's business, not an unhandled one
+			if (target.listenerCount("error") === 0) target.on("error", noop);
+		}
+	}
+
+	stream.on("readable", onReadable);
+	stream.on("end", onEnd);
+	stream.on("drain", onDrain);
+	stream.on("close", onClose);
+	stream.on("error", onClose);
+	pump();
+
+	return {
+		close() {
+			const target = stream;
+			teardown();
+			if (target !== null) target.destroy();
+		},
+		size: () => ({ unanswered, list: listLength(), timers: (nextTimer === null ? 0 : 1) + (idleTimer === null ? 0 : 1), stream: stream !== null })
+	};
+}
+
+function noop() {}
