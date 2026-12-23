@@ -164,7 +164,8 @@ export function createReply({ wire, stats }) {
 	}
 
 	function tailOf({ dnssec, cookie, keepalive, error, extended, size }) {
-		const key = `${dnssec ? 1 : 0}|${cookie ? 1 : 0}|${keepalive ?? ""}|${error ? `${error.code}:${error.text}` : ""}|${extended}|${size}`;
+		extended ??= 0;
+		const key = `${dnssec ? 1 : 0}|${cookie ? 1 : 0}|${keepalive ?? ""}|${error ? JSON.stringify([error.code, error.text ?? ""]) : ""}|${extended}|${size}`;
 		let tail = tails.get(key);
 		if (tail !== undefined) return tail;
 		const options = [];
@@ -190,7 +191,7 @@ export function createReply({ wire, stats }) {
 		return Math.min(Math.max(512, client), own);
 	}
 
-	function joinOf({ query, header, body, tail, cookie, flags, ttl, limit }) {
+	function joinOf({ query, header, body, tail, cookie, flags = {}, ttl, limit }) {
 		const bodyLength = body.bytes.length;
 		const tailLength = tail ? tail.length : 0;
 		const truncated = bodyLength + tailLength > limit;
@@ -227,7 +228,8 @@ export function createReply({ wire, stats }) {
 					for (let i = 0; i < offsets.length; i++) {
 						const at = offsets[i];
 						const old = ((out[at] << 24) | (out[at + 1] << 16) | (out[at + 2] << 8) | out[at + 3]) >>> 0;
-						const v = old > ttl.age ? old - ttl.age : 0;
+						const age = ttl.age ?? 0;
+						const v = old > age ? old - age : 0;
 						out[at] = v >>> 24;
 						out[at + 1] = (v >>> 16) & 0xff;
 						out[at + 2] = (v >>> 8) & 0xff;

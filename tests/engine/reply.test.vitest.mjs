@@ -112,8 +112,30 @@ describe("S2 reply: bodies and joining", () => {
 		expect(reply.tail({ ...shape })).toBe(tail);
 		expect(reply.tail({ ...shape, dnssec: true })).not.toBe(tail);
 		const body = reply.body(question, makeResult({ answers: [a(NAME, "10.0.10.20")] }));
-		const decoded = wire.decode(join(reply, makeQuery(), body, { tail, cookie: COOKIE }).bytes);
+		const joined = join(reply, makeQuery(), body, { tail, cookie: COOKIE });
+		const decoded = wire.decode(joined.bytes);
 		expect(decoded.edns.options).toEqual([]);
+		expect(decoded.answers).toEqual([a(NAME, "10.0.10.20")]);
+		expect(joined.bytes.subarray(12, body.bytes.length)).toEqual(body.bytes.subarray(12));
+	});
+
+	it("2.3 a missing extended in a tail shape is the same shape as extended 0", () => {
+		const { reply } = setup();
+		const shape = { dnssec: false, cookie: false, keepalive: null, error: null, size: 1232 };
+		expect(reply.tail(shape)).toBe(reply.tail({ ...shape, extended: 0 }));
+	});
+
+	it("2.3 the cookie is written into the reply only: the stored tail is unchanged and each reply carries its own", () => {
+		const { reply } = setup();
+		const body = reply.body(question, makeResult({ answers: [a(NAME, "10.0.10.20")] }));
+		const tail = reply.tail({ dnssec: false, cookie: true, keepalive: null, error: null, extended: 0, size: 1232 });
+		const before = tail.slice();
+		const other = Uint8Array.from({ length: 24 }, (_, i) => 100 + i);
+		const one = join(reply, makeQuery(), body, { tail, cookie: COOKIE });
+		const two = join(reply, makeQuery(), body, { tail, cookie: other });
+		expect(tail).toEqual(before);
+		expect(wire.decode(one.bytes).edns.options[0].server).toEqual(COOKIE.subarray(8));
+		expect(wire.decode(two.bytes).edns.options[0].server).toEqual(other.subarray(8));
 	});
 
 	it("2.4 a body stored with ttl 300: age 100 gives 200 on every record, SOA included; age 400 gives 0; fixed 30 gives 30", () => {
@@ -139,6 +161,30 @@ describe("S2 reply: bodies and joining", () => {
 		const decoded = wire.decode(join(reply, makeQuery(), body, { tail, ttl: { age: 100 } }).bytes);
 		expect(decoded.edns.dnssecOk).toBe(true);
 		expect(decoded.answers[0].ttl).toBe(200);
+	});
+
+	it("2.4 a TTL with the high bit set is rewritten as an unsigned value", () => {
+		const { reply } = setup();
+		const body = reply.body(question, makeResult({ answers: [a(NAME, "10.0.10.20", 0x7fffffff)] }));
+		const ttl = (rule) => wire.decode(join(reply, makeQuery(), body, { ttl: rule }).bytes).answers[0].ttl;
+		expect(ttl({ age: 1 })).toBe(0x7ffffffe);
+		expect(ttl({ age: 0x7fffffff })).toBe(0);
+		expect(ttl({ fixed: 0x7fffffff })).toBe(0x7fffffff);
+		expect(ttl(null)).toBe(0x7fffffff);
+	});
+
+	it("2.8 the opcode of the query is the opcode of the reply", () => {
+		const { reply } = setup();
+		const body = reply.body(question, makeResult({ answers: [a(NAME, "10.0.10.20")] }));
+		expect(readHeader(join(reply, makeQuery({ opcode: 4 }), body).bytes).opcode).toBe(4);
+	});
+
+	it("2.8 a join without flags writes RA, AD and CD as 0", () => {
+		const { reply } = setup();
+		const body = reply.body(question, makeResult({ answers: [a(NAME, "10.0.10.20")] }));
+		const query = makeQuery();
+		const header = readHeader(reply.join({ query, header: readHeader(query), body, tail: null, cookie: null, ttl: null, limit: 65535 }).bytes);
+		expect(header).toMatchObject({ ra: false, ad: false, cd: false, aa: true });
 	});
 
 	function bigBody(reply, count = 80) {

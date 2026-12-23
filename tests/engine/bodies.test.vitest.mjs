@@ -135,6 +135,37 @@ describe("S2 bodies", () => {
 		expect(bodies.get("big")).toBeNull();
 	});
 
+	it("2.17 a body whose size equals the limit is stored; one octet over is not", () => {
+		const exact = fakeBody(97);
+		const size = bodySize(exact, "k1");
+		expect(size).toBe(97 + 64 + 4 + 256);
+		const bodies = createBodies({ stats: zeroStats(), limit: { fixed: size, volatile: size } });
+		bodies.set("k1", exact, "fixed");
+		expect(bodies.size().fixed).toEqual({ entries: 1, size });
+		bodies.set("k2", fakeBody(98), "volatile");
+		expect(bodies.size().volatile).toEqual({ entries: 0, size: 0 });
+		expect(bodies.size().fixed).toEqual({ entries: 1, size });
+	});
+
+	it("a key set again in the same kind replaces the old body and the sizes stay right", () => {
+		const bodies = createBodies({ stats: zeroStats() });
+		const second = fakeBody(200);
+		bodies.set("k", fakeBody(100), "fixed");
+		bodies.set("k", second, "fixed");
+		expect(bodies.get("k")).toBe(second);
+		expect(bodies.size()).toMatchObject({ entries: 1, size: bodySize(second, "k") });
+		bodies.set("k", fakeBody(100), "fixed");
+		expect(bodies.size().size).toBe(bodySize(fakeBody(100), "k"));
+	});
+
+	it("a key set again with a body over the limit drops the old entry and stores nothing", () => {
+		const bodies = createBodies({ stats: zeroStats(), limit: { fixed: 1000, volatile: 1000 } });
+		bodies.set("k", fakeBody(100), "fixed");
+		bodies.set("k", fakeBody(2000), "fixed");
+		expect(bodies.get("k")).toBeNull();
+		expect(bodies.size()).toMatchObject({ entries: 0, size: 0 });
+	});
+
 	it("2.18 drop empties it for good: a miss, nothing kept, size 0", () => {
 		const stats = zeroStats();
 		const bodies = createBodies({ stats });
