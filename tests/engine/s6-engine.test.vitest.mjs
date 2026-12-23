@@ -23,8 +23,8 @@ import { rows } from "./s6-engine-rows.mjs";
 
 describe("S6 engine: the engine rows 6.1 to 6.8 and 6.10 to 6.14 and the review points", () => {
 	for (const row of rows) {
-		it(row.title, async () => {
+		it(row.title, { timeout: row.timeout }, async () => {
 			expect(await row.run()).toEqual(row.expect);
-		}, row.timeout);
+		});
 	}
 });

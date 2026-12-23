@@ -23,8 +23,8 @@ import { rows } from "./s6-privacy-rows.mjs";
 
 describe("S6 engine: the privacy rows 6.9", () => {
 	for (const row of rows) {
-		it(row.title, async () => {
+		it(row.title, { timeout: row.timeout }, async () => {
 			expect(await row.run()).toEqual(row.expect);
-		}, row.timeout);
+		});
 	}
 });
