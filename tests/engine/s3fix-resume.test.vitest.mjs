@@ -28,6 +28,14 @@ const DO = { dnssec: { wanted: true, unchecked: false } };
 const ask = (index, name, type = T.A, over = {}) => answer(gen(index), rec, { name, type, class: 1 }, options({ recurse: true, ...over }));
 const go = (index, result, p, over = {}) => resume(gen(index), rec, result, p, options({ recurse: true, ...over }));
 const code = (r) => [r.rcode, r.error === null ? null : r.error.code];
+// A throw is a wrong answer, not a crash of the row: it fails on what the row expects.
+const safe = (run) => {
+	try {
+		return run();
+	} catch (err) {
+		return [`threw ${err.name}`, null];
+	}
+};
 
 describe("M1 a `next` that the chain didn't reach", () => {
 	const index = indexOf([hosted("example.com.", {})]);
@@ -137,8 +145,8 @@ describe("L2 resume looks at the zone again on every path", () => {
 	const proof = () => ask(home(), "home.arpa.", T.DS, DO);
 	const heldAll = (index, zone) => heldIndex(index, [{ zone, everyone: true }], 1);
 	describe("the proof can't be fetched, and the zone is now", () => {
-		it("a forward zone: SERVFAIL error 14", () => expect(code(go(indexOf([routed("home.arpa.", "forward")]), proof(), null, DO))).toEqual([2, 14]));
-		it("a stub zone: SERVFAIL error 14", () => expect(code(go(indexOf([routed("home.arpa.", "stub")]), proof(), null, DO))).toEqual([2, 14]));
+		it("a forward zone: SERVFAIL error 14", () => expect(safe(() => code(go(indexOf([routed("home.arpa.", "forward")]), proof(), null, DO)))).toEqual([2, 14]));
+		it("a stub zone: SERVFAIL error 14", () => expect(safe(() => code(go(indexOf([routed("home.arpa.", "stub")]), proof(), null, DO)))).toEqual([2, 14]));
 		it("held: SERVFAIL error 14", () => expect(code(go(heldAll(home(), "home.arpa."), proof(), null, DO))).toEqual([2, 14]));
 		it("failed: SERVFAIL error 14", () => expect(code(go(indexOf([], { failed: [{ zone: "home.arpa.", hidden: false }] }), proof(), null, DO))).toEqual([2, 14]));
 		it("gone, with a hosted parent: SERVFAIL, not the parent's SOA", () => {
@@ -165,6 +173,11 @@ describe("L2 resume looks at the zone again on every path", () => {
 			expect(again.pending.reply).not.toBeNull();
 			const done = go(heldAll(stub(), "sub.example.org."), again, null, DO);
 			expect([code(done), done.answers, done.pending]).toEqual([[2, 14], [], null]);
+		});
+		it("the second call is returning and the zone is hosted now: SERVFAIL error 14", () => {
+			const again = go(stub(), first(), part({ authorities: SIGNED }), DO);
+			expect(again.pending.reply).not.toBeNull();
+			expect(safe(() => code(go(indexOf([hosted("sub.example.org.", {})]), again, null, DO)))).toEqual([2, 14]);
 		});
 		it("the second call fails and the zone is gone: SERVFAIL", () => {
 			const again = go(stub(), first(), part({ authorities: SIGNED }), DO);
@@ -207,6 +220,25 @@ describe("L4 steps: one for every name visited", () => {
 		const index = indexOf([hosted("home.arpa.", {})]);
 		const done = go(index, ask(index, "home.arpa.", T.DS, DO), null, DO);
 		expect(steps(done)).toEqual([["home.arpa.", "nodata"]]);
+	});
+});
+
+describe("F1 the limit of a denial without a SOA, for an alias made from a wildcard", () => {
+	const index = indexOf([hosted("example.com.", { "out.example.com.": ent(), "*.out.example.com.": alias("www.example.net.") })]);
+	for (const [what, p, kind] of [["NXDOMAIN", part({ rcode: 3 }), "nxdomain"], ["NODATA", part({}), "nodata"]]) {
+		it(`${what} without a SOA: random names share the wildcard's bucket`, () => {
+			for (const n of ["r1", "r2", "r3"]) expect(go(index, ask(index, `${n}.out.example.com.`), p).limit).toEqual({ kind, name: "*.out.example.com." });
+		});
+	}
+});
+
+describe("F2 a pending without a reply field", () => {
+	it("an NXDOMAIN part is the answer, not a crash", () => {
+		const none = indexOf([hosted("example.com.", {})]);
+		const first = ask(none, "q.example.net.");
+		const { reply, ...bare } = first.pending;
+		expect(reply).toBeNull();
+		expect(safe(() => [go(none, { ...first, pending: bare }, part({ rcode: 3 })).rcode, null])).toEqual([3, null]);
 	});
 });
 
