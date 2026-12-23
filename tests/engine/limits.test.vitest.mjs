@@ -540,7 +540,7 @@ describe("S5 5.44: stale.wait passes with nothing usable", () => {
 	it("5.44 then the deadline comes: error 22, only the call's own timer left", async () => {
 		const { env, waiter } = await waiting();
 		env.clock.advance(1_200);
-		expect(await waiter).toMatchObject({ status: "failed", error: { code: 22 } });
+		expect(await now(waiter)).toMatchObject({ status: "failed", error: { code: 22 } });
 		expect(env.clock.pending()).toBe(1);
 		env.miss.close();
 		expect(env.clock.pending()).toBe(0);
