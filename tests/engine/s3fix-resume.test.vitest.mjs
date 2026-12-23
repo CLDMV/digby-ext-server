@@ -145,6 +145,10 @@ describe("L2 resume looks at the zone again on every path", () => {
 			const done = go(indexOf([hosted("arpa.", {})]), proof(), null, DO);
 			expect([done.rcode, done.answers, done.authorities]).toEqual([2, [], []]);
 		});
+		it("a part came back and the zone is held: SERVFAIL error 14, none of the part", () => {
+			const done = go(heldAll(home(), "home.arpa."), proof(), part({ authorities: [recSoa("home.arpa.")] }), DO);
+			expect([code(done), done.authorities]).toEqual([[2, 14], []]);
+		});
 		it("still there: the zone's own NODATA (3.51)", () => expect(code(go(home(), proof(), null, DO))).toEqual([0, null]));
 	});
 	describe("a stub or forward zone is asked again, above, and is now", () => {
@@ -194,6 +198,10 @@ describe("L4 steps: one for every name visited", () => {
 	it("a part cut at a name of ours: the resolver's names, then the hosted one", () => {
 		const done = go(none, ask(none, "a.example.net."), part({ answers: [recCname("a.example.net.", "b.example.net."), recCname("b.example.net.", "www.example.com.")] }));
 		expect(steps(done)).toEqual([["a.example.net.", "resolver"], ["b.example.net.", "resolver"], ["www.example.com.", "data"]]);
+	});
+	it("a part with a next that is reached: the resolver's names, then the next name's own step", () => {
+		const done = go(none, ask(none, "a.example.net."), part({ answers: [recCname("a.example.net.", "b.example.net."), recCname("b.example.net.", "c.example.net.")], next: "c.example.net." }));
+		expect(steps(done)).toEqual([["a.example.net.", "resolver"], ["b.example.net.", "resolver"], ["c.example.net.", "outside"]]);
 	});
 	it("the proof can't be fetched: the name once, as the zone's NODATA", () => {
 		const index = indexOf([hosted("home.arpa.", {})]);

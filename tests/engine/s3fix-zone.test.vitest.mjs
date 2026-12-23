@@ -22,7 +22,7 @@ import { address } from "../../src/lib/engine/zone.mjs";
 import { client, hosted, host, indexOf, outside } from "../helpers/s3-zones.mjs";
 
 describe("3.61 (L8) a hidden zone, every kind of route that named the host", () => {
-	const index = indexOf([hosted("example.net.", {}), hosted("priv.example.net.", { "a.priv.example.net.": host("10.0.10.99") }, { hidden: true })]);
+	const index = indexOf([hosted("priv.example.net.", { "a.priv.example.net.": host("10.0.10.99") }, { hidden: true })]);
 	const kinds = {
 		stub: { kind: "stub", zone: "x.example.org." },
 		forward: { kind: "forward", zone: "x.example.org." },
