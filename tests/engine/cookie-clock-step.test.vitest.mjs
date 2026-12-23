@@ -67,4 +67,20 @@ describe("old secret after the clock steps back", () => {
 		const server = oldCookie(time.wall);
 		expect(cookies.check({ client: CLIENT, server, address: ADDRESS })).toBe("valid");
 	});
+
+	it("is accepted up to exactly one hour from the replacement, either way, and not one second more", () => {
+		for (const [offset, verdict] of [[HOUR, "valid"], [HOUR + 1, "invalid"], [-HOUR, "valid"], [-HOUR - 1, "invalid"]]) {
+			const { time, cookies } = replaced();
+			time.wall = START + DAY + offset;
+			expect(cookies.check({ client: CLIENT, server: oldCookie(time.wall), address: ADDRESS }), `${offset} s`).toBe(verdict);
+		}
+	});
+
+	it("is not accepted after a step back of just under 24 hours, nor once the clock is right again", () => {
+		const { time, cookies } = replaced();
+		time.wall = START + 1;
+		expect(cookies.check({ client: CLIENT, server: oldCookie(time.wall), address: ADDRESS })).toBe("invalid");
+		time.wall = START + DAY;
+		expect(cookies.check({ client: CLIENT, server: oldCookie(time.wall), address: ADDRESS })).toBe("invalid");
+	});
 });
