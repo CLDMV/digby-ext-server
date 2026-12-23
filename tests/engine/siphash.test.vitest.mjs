@@ -87,5 +87,6 @@ describe("siphash (src/lib/engine/siphash.mjs)", () => {
 	it("refuses a key that is not 16 octets", () => {
 		expect(() => siphash(new Uint8Array(15), new Uint8Array(1))).toThrow("16 octets");
 		expect(() => siphash([], new Uint8Array(1))).toThrow("16 octets");
+		expect(() => siphash(new Uint8Array(15), new Uint8Array(1))).toThrow(expect.objectContaining({ code: "BAD_KEY", field: "key" }));
 	});
 });

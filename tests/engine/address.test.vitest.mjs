@@ -75,7 +75,9 @@ describe("parseAddress (row 4.15)", () => {
 		"::ffff:1.2.3",
 		"1:2:3:4:5:6:7:1.2.3.4",
 		"fe80::1%",
-		"fe80::1% eth0"
+		"fe80::1% eth0",
+		"::%%",
+		"fe80::1%eth/0"
 	];
 	for (const text of bad) {
 		it(`refuses ${JSON.stringify(text)}`, () => {

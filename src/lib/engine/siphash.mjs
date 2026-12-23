@@ -30,7 +30,7 @@ function word(bytes, at) {
  * @returns {Uint8Array} 8 octets, the 64-bit result little-endian
  */
 export function siphash(key, bytes) {
-	if (!(key instanceof Uint8Array) || key.length !== 16) throw new Error("siphash: the key must be 16 octets");
+	if (!(key instanceof Uint8Array) || key.length !== 16) throw Object.assign(new Error("siphash: the key must be 16 octets"), { code: "BAD_KEY", field: "key" });
 	// v[0..7] = v0 hi, v0 lo, v1 hi, v1 lo, v2 hi, v2 lo, v3 hi, v3 lo
 	const k0l = word(key, 0);
 	const k0h = word(key, 4);

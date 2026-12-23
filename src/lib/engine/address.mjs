@@ -19,6 +19,7 @@
  */
 
 const HEX_GROUP = /^[0-9a-fA-F]{1,4}$/;
+const ZONE = /^[A-Za-z0-9_.-]+$/;
 const DECIMAL = /^(?:0|[1-9][0-9]{0,2})$/;
 
 /**
@@ -102,7 +103,7 @@ function parseRaw(text) {
 	const percent = text.indexOf("%");
 	if (percent === -1) return text.includes(":") ? parseV6(text) : parseV4(text);
 	const zone = text.slice(percent + 1);
-	if (zone === "" || /\s/.test(zone)) return null;
+	if (!ZONE.test(zone)) return null;
 	return parseV6(text.slice(0, percent));
 }
 

@@ -41,7 +41,7 @@ export function createCookies({ random, clock }) {
 
 	const newKey = () => {
 		const key = random(16);
-		if (!(key instanceof Uint8Array) || key.length !== 16) throw new Error("cookie: random(16) must return 16 octets");
+		if (!(key instanceof Uint8Array) || key.length !== 16) throw Object.assign(new Error("cookie: random(16) must return 16 octets"), { code: "BAD_RANDOM", field: "random" });
 		return key;
 	};
 

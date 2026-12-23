@@ -220,5 +220,6 @@ describe("the secret (row 4.5)", () => {
 	it("refuses a random source that does not return 16 octets", () => {
 		const cookies = createCookies({ random: () => new Uint8Array(8), clock: createClock() });
 		expect(() => cookies.make({ client: CLIENT, address: ADDRESS })).toThrow("16 octets");
+		expect(() => cookies.make({ client: CLIENT, address: ADDRESS })).toThrow(expect.objectContaining({ code: "BAD_RANDOM", field: "random" }));
 	});
 });

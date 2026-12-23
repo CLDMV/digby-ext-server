@@ -197,5 +197,7 @@ describe("rrl.exempt", () => {
 		expect(failure({ rrl: { exempt: ["10.0.10.0/24", "nope"] } }).field).toBe("rrl.exempt.1");
 		expect(failure({ rrl: { exempt: ["10.0.10.0/33"] } }).field).toBe("rrl.exempt.0");
 		expect(failure({ rrl: { exempt: [5] } }).field).toBe("rrl.exempt.0");
+		// eslint-disable-next-line no-sparse-arrays
+		expect(failure({ rrl: { exempt: ["10.0.10.0/24", , "10.0.11.0/24"] } }).field).toBe("rrl.exempt.1");
 	});
 });

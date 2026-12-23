@@ -165,9 +165,9 @@ export function readPolicy(value) {
 	if (exempt !== undefined) {
 		if (!Array.isArray(exempt)) throw bad("rrl.exempt", "must be a list of networks");
 		if (exempt.length > MAX_EXEMPT) throw bad("rrl.exempt", `can hold at most ${MAX_EXEMPT} networks`);
-		exempt.forEach((entry, i) => {
-			if (parseRange(entry) === null) throw bad(`rrl.exempt.${i}`, "must be an address or a network such as 10.0.10.0/24");
-		});
+		for (let i = 0; i < exempt.length; i++) {
+			if (parseRange(exempt[i]) === null) throw bad(`rrl.exempt.${i}`, "must be an address or a network such as 10.0.10.0/24");
+		}
 		out.rrl.exempt = [...exempt];
 	}
 	return deepFreeze(out);
