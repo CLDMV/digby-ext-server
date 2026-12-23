@@ -743,7 +743,7 @@ function visit(result, name, found, zone) {
  */
 function recheck(ctx, out, pending, name) {
 	const zone = findZone(ctx.index, name, { lan: ctx.lan });
-	const dsAt = pending.proof || pending.reply !== null;
+	const dsAt = pending.proof === true || (pending.reply ?? null) !== null;
 	if (dsAt && (zone === null || zone.key !== name)) {
 		visit(out, name, "gone", null);
 		fail(out, SERVFAIL, null);
@@ -758,7 +758,7 @@ function recheck(ctx, out, pending, name) {
 	const kind = zone.closed === null ? zone.snapshot.kind : null;
 	const hostedNow = kind === "primary" || kind === "secondary";
 	if (zone.closed !== null || heldFor(zone, ctx.client) || (dsAt && (pending.proof ? !hostedNow : hostedNow))) {
-		visit(out, name, zone.closed === null ? "held" : "closed", zone.key);
+		visit(out, name, zone.closed !== null ? "closed" : heldFor(zone, ctx.client) ? "held" : "changed", zone.key);
 		notReady(out);
 		return null;
 	}
