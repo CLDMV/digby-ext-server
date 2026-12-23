@@ -147,7 +147,7 @@ describe("the index keeps older (finding 5)", () => {
 });
 
 describe("the first hold on a name that isn't in the index (finding 6, row 1.19)", () => {
-	it("a zone switched off, then held, then made private: the first hold raises strict, the second doesn't", () => {
+	it("a zone switched off, then held, then made private: the first hold raises strict, an equal second doesn't, a stricter third does", () => {
 		push();
 		push({ zones: [zone({ name: "example.com." }), zone({ name: LAN, disabled: true })], version: 2 });
 		const off = current("zones");
