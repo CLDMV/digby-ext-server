@@ -22,8 +22,14 @@
 /** The most tails, and the most re-encoded questions, kept. A full map is emptied. */
 const MAP_LIMIT = 1024;
 
-/** Where the cookie sits at the end of a tail: 8 client octets and 16 server octets. */
+/** Where the cookie sits at the end of a tail: 8 client octets and 16 server octets. A cookie handed to join or error is exactly this long. */
 const COOKIE_OCTETS = 24;
+
+/**
+ * The room a body leaves for the biggest tail (OPT record, extended error, keepalive, cookie), so that body and tail still
+ * fit the 65,535 octets of a TCP reply. A body over the rest is counted `oversize` like one the codec refuses.
+ */
+const TAIL_ROOM = 512;
 
 /**
  * Skip a name in encoded octets: labels to the zero octet, or a pointer.
@@ -122,15 +128,18 @@ export function createReply({ wire, stats }) {
 	function bodyOf(question, result) {
 		let bytes;
 		try {
-			bytes = encode({
-				id: 0,
-				flags: { qr: true, aa: result.aa },
-				rcode: result.rcode & 0xf,
-				questions: [question],
-				answers: result.answers,
-				authorities: result.authorities,
-				additionals: result.additionals
-			});
+			bytes = encode(
+				{
+					id: 0,
+					flags: { qr: true, aa: result.aa },
+					rcode: result.rcode & 0xf,
+					questions: [question],
+					answers: result.answers,
+					authorities: result.authorities,
+					additionals: result.additionals
+				},
+				{ maxSize: 65535 - TAIL_ROOM }
+			);
 		} catch (err) {
 			if (isWireError(err) && err.code === "MESSAGE_TOO_LARGE") {
 				stats.oversize++;
@@ -165,7 +174,8 @@ export function createReply({ wire, stats }) {
 
 	function tailOf({ dnssec, cookie, keepalive, error, extended, size }) {
 		extended ??= 0;
-		const key = `${dnssec ? 1 : 0}|${cookie ? 1 : 0}|${keepalive ?? ""}|${error ? JSON.stringify([error.code, error.text ?? ""]) : ""}|${extended}|${size}`;
+		// NUL between the fields, so no text can run one field into the next
+		const key = `${dnssec ? 1 : 0}\0${cookie ? 1 : 0}\0${keepalive ?? ""}\0${error ? `${error.code}\0${error.text ?? ""}` : ""}\0${extended}\0${size}`;
 		let tail = tails.get(key);
 		if (tail !== undefined) return tail;
 		const options = [];

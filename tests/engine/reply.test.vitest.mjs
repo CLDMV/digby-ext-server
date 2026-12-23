@@ -318,6 +318,15 @@ describe("S2 reply: bodies and joining", () => {
 		expect(decoded.questions[0].name).toBe(NAME);
 	});
 
+	it("2.9 a query with mixed case and then a pointer keeps the folded name", () => {
+		const { reply } = setup();
+		const body = reply.body(question, makeResult({ answers: [a(NAME, "10.0.10.20")] }));
+		const query = new Uint8Array([0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 3, 0x57, 0x77, 0x57, 0xc0, 0x0c, 0, 1, 0, 1]);
+		const decoded = wire.decode(join(reply, query, body).bytes);
+		expect(decoded.questions[0].name).toBe(NAME);
+		expect(decoded.answers[0].name).toBe(NAME);
+	});
+
 	it("2.10 500 random record sets: the TTL offsets match a decode of the same octets", () => {
 		const { reply } = setup();
 		const rand = seeded(20261222);
@@ -387,6 +396,16 @@ describe("S2 reply: bodies and joining", () => {
 		expect(tail[0]).toBe(0);
 		expect(tail[5]).toBe(1);
 		expect(wire.decode(joined.bytes).rcode).toBe(16);
+	});
+
+	it("a body that leaves no room for the biggest tail inside 65,535 octets is null and counts oversize; a smaller one is kept", () => {
+		const { reply, stats } = setup();
+		const many = (count) => Array.from({ length: count }, () => a(NAME, "10.0.10.20"));
+		const fits = reply.body(question, makeResult({ answers: many(4000) }));
+		expect(fits.bytes.length).toBeLessThan(65023);
+		expect(stats.oversize).toBe(0);
+		expect(reply.body(question, makeResult({ answers: many(4070) }))).toBeNull();
+		expect(stats.oversize).toBe(1);
 	});
 
 	it("a body over 65,535 octets is null and counts oversize; another codec refusal is thrown", () => {
