@@ -152,25 +152,33 @@ describe("S5 fix3b F4: the hosted zone through miss and resume", () => {
 		expect(done.answers.map((row) => row.data.address ?? null).filter((address) => address !== null)).toEqual(["10.0.10.20"]);
 		expect(outsideAddresses(done.answers)).toEqual([]);
 	});
-	it("fix3b.4.2 a DNAME without its CNAME and the hosted name's address: miss refuses, SERVFAIL, no entry holds the address, resume never gets it", async () => {
+	it("fix3b.4.2 a DNAME without its CNAME and the hosted name's address: miss refuses, no entry holds the address, and resume with no part is SERVFAIL", async () => {
 		const env = make();
-		begin();
+		const first = begin();
 		const result = await fill(env, part([dname("example.net.", "lan.example.com."), a(HOSTED, "203.0.113.7")]), { name: NAME });
 		expect(result.status).toBe("failed");
 		expect(result.entry).toBeUndefined();
 		expect(env.stats.fault).toBe(1);
 		expect(await ask(env, { name: NAME })).toMatchObject({ status: "failed", reason: "stored" });
 		expect(env.cache.size().entries).toBe(1);
+		// the failed call is what resume gets as no part: SERVFAIL, and nothing from outside in it
+		const done = resume(generation, who, first, null, zoneOptions({ recurse: true }));
+		expect(done.rcode).toBe(2);
+		expect(outsideAddresses(done.answers)).toEqual([]);
 	});
-	it("fix3b.4.3 the hosted name's address alone: miss refuses, SERVFAIL, no entry holds the address, resume never gets it", async () => {
+	it("fix3b.4.3 the hosted name's address alone: miss refuses, no entry holds the address, and resume with no part is SERVFAIL", async () => {
 		const env = make();
-		begin();
+		const first = begin();
 		const result = await fill(env, part([a(HOSTED, "203.0.113.7")]), { name: NAME });
 		expect(result.status).toBe("failed");
 		expect(result.entry).toBeUndefined();
 		expect(env.stats.fault).toBe(1);
 		expect(await ask(env, { name: NAME })).toMatchObject({ status: "failed", reason: "stored" });
 		expect(env.cache.size().entries).toBe(1);
+		// the failed call is what resume gets as no part: SERVFAIL, and nothing from outside in it
+		const done = resume(generation, who, first, null, zoneOptions({ recurse: true }));
+		expect(done.rcode).toBe(2);
+		expect(outsideAddresses(done.answers)).toEqual([]);
 	});
 });
 
