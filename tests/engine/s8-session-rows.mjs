@@ -217,10 +217,11 @@ row("8.3 with the pipeline at 200 and 200 queries in one chunk: 64 start at once
 	h.releaseOne();
 	await settle();
 	const afterAnswer = h.calls.length;
+	const timers = s.clock.pending();
 	s.clock.advance(0);
 	await until(() => h.calls.length >= 199);
-	return { afterAnswer, queries: s.counters().queries.tcp };
-}, { afterAnswer: 63, queries: 200 });
+	return { afterAnswer, timers, queries: s.counters().queries.tcp };
+}, { afterAnswer: 63, timers: 1, queries: 200 });
 
 row("8.10 answers that settle at once, one after the other, do not start more than 64 in a turn", async () => {
 	let starts = 0;
