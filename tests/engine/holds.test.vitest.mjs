@@ -71,12 +71,16 @@ describe("hold (row 1.19)", () => {
 		expect(second.zones.get(LAN).held).toBe("outside");
 	});
 
-	it("marks nothing for an unknown name", () => {
+	it("marks nothing for an unknown name, but the first hold on it raises strict and a second changes nothing", () => {
 		push();
 		const before = current("zones");
 		place(hold(1, { zone: "nowhere.example.com." }));
-		expect(current("zones")).toBe(before);
-		expect(strict()).toBe(before.strict);
+		const after = current("zones");
+		expect(after).not.toBe(before);
+		expect(after.zones).toEqual(before.zones);
+		expect(strict()).toBe(before.strict + 1);
+		place(hold(2, { zone: "nowhere.example.com." }));
+		expect(current("zones")).toBe(after);
 	});
 
 	it("marks nothing before the first push, and the first index that has the zone gets it", () => {

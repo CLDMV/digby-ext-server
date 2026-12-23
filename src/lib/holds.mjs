@@ -105,8 +105,10 @@ const indexNow = () => withHolds(bare, open.values(), strict);
 
 /**
  * Take a hold (section 4.1). It marks the zone in a new index when that makes the zone more strictly held than it is, and raises
- * `strict` then. A hold that changes nothing only adds its number. A hold on a name the index doesn't have marks nothing, and is
- * applied to the first index that has the zone.
+ * `strict` then. A hold that changes nothing only adds its number. A hold on a name the index doesn't have marks nothing and is
+ * applied to the first index that has the zone; but the first hold on such a name still puts a copy of the index in place with
+ * `strict` one higher, so that a query that was waiting for the zone can't send its old data after the save returned. Further holds
+ * on that name change nothing.
  * @param {{ zone: string, activation: string, number: number, everyone: boolean }} args
  * @returns {void}
  * @throws {Error&{code: "BAD_HOLD"|"HOLD_ENDED", field: string}} a refusal of section 4.1; nothing is marked then
@@ -120,10 +122,11 @@ export function place(args) {
 	if (open.has(key)) refuse(`number ${number} is in use already`, "BAD_HOLD", "number");
 	if (remembered.has(key)) refuse(`the release of number ${number} came first`, "HOLD_ENDED", "number");
 	if (pushed !== null && pushed !== activation) refuse("a push from another activation has been accepted; no later push would name this hold", "HOLD_ENDED", "activation");
+	const first = ![...open.values()].some((other) => other.zone === zone);
 	open.set(key, { zone, everyone, activation, number });
 	if (bare === null) return;
 	const next = withHolds(bare, open.values(), strict + 1);
-	if (!heldDiffers(current("zones"), next)) return;
+	if (!(first && !bare.zones.has(zone)) && !heldDiffers(current("zones"), next)) return;
 	strict++;
 	setCurrent("zones", next);
 }
@@ -157,13 +160,18 @@ export function release(args) {
  * @returns {void}
  */
 export function settle({ activation, settled, index }) {
-	for (const [key, hold] of open) if (hold.activation !== activation) open.delete(key);
-	for (const number of settled) open.delete(keyOf(activation, number));
-	for (const [key, entry] of remembered) if (entry.activation !== activation) remembered.delete(key);
+	// Everything is worked out first; what is kept changes last, so a throw on the way leaves holds, index and `strict` as they were.
+	const ended = new Set(settled.map((number) => keyOf(activation, number)));
+	const left = [...open].filter(([key, hold]) => hold.activation === activation && !ended.has(key));
+	const holds = left.map(([, hold]) => hold);
 	const before = current("zones");
-	let next = withHolds(index, open.values(), strict);
+	let next = withHolds(index, holds, strict);
 	// A hold that was waiting for its zone lands on it now: a query that started before must start again too.
-	if (narrows(bare, index) || (before !== null && heldGrew(before, next))) next = withHolds(index, open.values(), ++strict);
+	if (narrows(bare, index) || (before !== null && heldGrew(before, next))) next = withHolds(index, holds, strict + 1);
+	open.clear();
+	for (const [key, hold] of left) open.set(key, hold);
+	for (const [key, entry] of remembered) if (entry.activation !== activation) remembered.delete(key);
+	strict = next.strict;
 	pushed = activation;
 	bare = index;
 	setCurrent("zones", next);

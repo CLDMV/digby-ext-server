@@ -26,14 +26,6 @@ import { fold, isFolded, labels, suffixes } from "./names.mjs";
 
 const KINDS = new Set(["primary", "secondary", "forward", "stub"]);
 
-/**
- * What decision 1 (section 15) chose for a disabled zone, kept in one place. Option (a): a disabled zone is absent from `zones`
- * and `above`, and counted in `disabled`. Under (b) or (c) the zones that must not be ignored would instead go into `zones` with
- * `closed: "disabled"`; the switch lives in {@link placeDisabled}.
- * @type {"a"}
- */
-const DISABLED_OPTION = "a";
-
 /** Snapshot to what was prepared for it: `{ key, disabled, hidden, prepared }`. */
 const cache = new WeakMap();
 
@@ -93,14 +85,37 @@ function checkList(list, name, zones, other) {
 }
 
 /**
- * Validate one snapshot that wasn't seen before and prepare it. Only the snapshot itself is checked to be frozen: zones deep-freezes what it
- * compiles, and walking all of it here would cost a pass over every record.
+ * Whether `root` and everything in it is frozen. Typed arrays are skipped: they can't be frozen when they hold anything. It walks
+ * with a list rather than by recursion, and enters each object once, so depth and cycles can't hurt.
+ * @param {object} root
+ * @returns {boolean}
+ */
+function frozenAllTheWay(root) {
+	const seen = new Set([root]);
+	const todo = [root];
+	while (todo.length > 0) {
+		const object = todo.pop();
+		if (ArrayBuffer.isView(object)) continue;
+		if (!Object.isFrozen(object)) return false;
+		for (const value of Object.values(object)) {
+			if (value !== null && typeof value === "object" && !seen.has(value)) {
+				seen.add(value);
+				todo.push(value);
+			}
+		}
+	}
+	return true;
+}
+
+/**
+ * Validate one snapshot that wasn't seen before and prepare it. It is walked to the bottom for the frozen check, once: what was
+ * prepared is kept, so an unchanged snapshot is not walked again.
  * @param {string} key
  * @param {object} snapshot
  * @returns {{ key: string, disabled: boolean, hidden: boolean, prepared: object|null }}
  */
 function prepare(key, snapshot) {
-	if (!isObject(snapshot) || !Object.isFrozen(snapshot)) refuse(`the snapshot of "${key}" is not a frozen object`);
+	if (!isObject(snapshot) || !frozenAllTheWay(snapshot)) refuse(`the snapshot of "${key}" is not a frozen object all the way down`);
 	if (!KINDS.has(snapshot.kind)) refuse(`"${key}" has the kind ${show(snapshot.kind)}`);
 	const effective = snapshot.visibility?.effective;
 	if (effective !== "all" && effective !== "private") refuse(`"${key}" has a visibility.effective that is not "all" or "private"`);
@@ -150,14 +165,15 @@ function mark(map, name, hidden, self) {
 }
 
 /**
- * Where a disabled zone goes. Option (a) keeps it out of `zones`; (b) and (c) would return a closed entry for it.
+ * Count a disabled zone. This is where decision 1 (section 15) is made: under option (a) a disabled zone is absent from `zones` and
+ * `above` and only counted here, in `disabled`. Under (b) or (c) the zones that must not be ignored would go into `zones` from here.
+ * @param {object} index
  * @param {string} key
  * @param {boolean} hidden
- * @returns {object|null} the entry for `zones`, or null when the zone only counts as disabled
  */
-function placeDisabled(key, hidden) {
-	if (DISABLED_OPTION === "a") return null;
-	return Object.freeze({ key, snapshot: null, closed: "disabled", held: null, hidden, soa: null, negative: null, route: null });
+function countDisabled(index, key, hidden) {
+	index.count.disabled++;
+	index.disabled.at.set(key, hidden ? "lan" : "all");
 }
 
 /**
@@ -195,7 +211,7 @@ export function buildIndex(container) {
 	}
 	if (!settled.every(Number.isInteger)) refuse("settled holds something that is not an integer");
 
-	const index = { version: container.version, strict: 0, depth: 0, zones: new Map(), above: new Map(), disabled: { at: new Map(), above: new Map() }, count: { zones: 0, disabled: 0, failed: 0 } };
+	const index = { version: container.version, strict: 0, older, depth: 0, zones: new Map(), above: new Map(), disabled: { at: new Map(), above: new Map() }, count: { zones: 0, disabled: 0, failed: 0 } };
 	for (const key of Object.keys(zones)) {
 		const snapshot = zones[key];
 		if (!isObject(snapshot)) refuse(`the snapshot of "${key}" is not a frozen object`);
@@ -211,10 +227,7 @@ export function buildIndex(container) {
 			cache.set(snapshot, entry);
 		}
 		if (entry.disabled) {
-			index.count.disabled++;
-			index.disabled.at.set(key, entry.hidden ? "lan" : "all");
-			const closed = placeDisabled(key, entry.hidden);
-			if (closed !== null) place(index, key, closed, labels(key));
+			countDisabled(index, key, entry.hidden);
 			continue;
 		}
 		index.count.zones++;
@@ -226,10 +239,7 @@ export function buildIndex(container) {
 		place(index, key, Object.freeze({ key, snapshot: null, closed: "failed", held: null, hidden, soa: null, negative: null, route: null }), labels(key));
 	}
 	for (const { zone: key, hidden } of disabled) {
-		index.count.disabled++;
-		index.disabled.at.set(key, hidden ? "lan" : "all");
-		const closed = placeDisabled(key, hidden);
-		if (closed !== null) place(index, key, closed, labels(key));
+		countDisabled(index, key, hidden);
 	}
 	// The ancestors of the disabled names.
 	for (const [key, value] of index.disabled.at) mark(index.disabled.above, key, value === "lan", false);

@@ -32,14 +32,13 @@ export function fold(name) {
 /**
  * Walk a presentation name, one label at a time.
  * @param {string} name
- * @returns {{ starts: number[], octets: number, absolute: boolean, empty: boolean }} each label's start offset, the octets the labels hold, whether the last character is an unescaped dot and whether any label is empty
+ * @returns {{ starts: number[], octets: number }} each label's start offset and the octets the labels hold
  */
 function scan(name) {
 	const starts = [];
 	let octets = 0;
 	let label = 0;
 	let absolute = false;
-	let empty = false;
 	let i = 0;
 	if (name.length > 0) starts.push(0);
 	while (i < name.length) {
@@ -49,7 +48,6 @@ function scan(name) {
 			i += /^[0-9]{3}/.test(name.slice(i + 1, i + 4)) ? 4 : 2;
 			label++;
 		} else if (c === ".") {
-			if (label === 0 && name !== ".") empty = true;
 			absolute = true;
 			octets += label + 1;
 			label = 0;
@@ -61,7 +59,7 @@ function scan(name) {
 		}
 	}
 	if (!absolute && name.length > 0) octets += label + 1;
-	return { starts: name === "." ? [] : starts, octets: octets + 1, absolute, empty };
+	return { starts: name === "." ? [] : starts, octets: octets + 1 };
 }
 
 /**
@@ -92,14 +90,17 @@ export function labels(name) {
 }
 
 /**
- * Whether `name` is a name the engine may key on: folded, pure ASCII (the codec's presentation form), absolute and without an empty
- * label. The root counts.
+ * The codec's own folded form: every label is one or more of a printable character that stands for itself (not a capital, a space or
+ * one of `. \\ " ( ) ; @ $`), a `\` before one of those ten, or `\DDD` for 000 to 032 and 127 to 255, and ends in a dot.
+ */
+const CANONICAL = /^(?:(?:[!#%&'*+,\-/0-9:<=>?[\]^_`a-z{|}~]|\\[.\\"();@$]|\\(?:0[0-2][0-9]|03[0-2]|12[7-9]|1[3-9][0-9]|2[0-4][0-9]|25[0-5]))+\.)+$/;
+
+/**
+ * Whether `name` is exactly the form the codec decodes a name to, and so one the engine may key on: folded, absolute, no empty label,
+ * and nothing written in a way the codec would write otherwise (`my home.` is not, `my\\032home.` is). The root counts.
  * @param {unknown} name
  * @returns {boolean}
  */
 export function isFolded(name) {
-	if (typeof name !== "string" || name !== fold(name) || !/^[\x00-\x7f]*$/.test(name)) return false;
-	if (name === ".") return true;
-	const found = scan(name);
-	return found.absolute && !found.empty;
+	return typeof name === "string" && (name === "." || CANONICAL.test(name));
 }
