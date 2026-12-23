@@ -343,6 +343,29 @@ describe("S5 cache: size (rows 5.10, 5.23)", () => {
 	});
 });
 
+describe("S5 cache: an answer the codec can't encode", () => {
+	it("8.2 is dropped when its copy is looked for after it expired, and the lookup throws nothing", () => {
+		const real = createReply({ wire, stats: zeroStats() });
+		const env = make({}, {
+			...real,
+			body() {
+				throw new Error("cannot encode");
+			}
+		});
+		const { key } = put(env, {}, answerOf([a("www.example.net.", "10.0.10.7", 60)]));
+		env.clock.advance(61_000);
+		expect(env.cache.lookup(key)).toBeNull();
+		expect(env.cache.size().entries).toBe(0);
+	});
+
+	it("8.1 a negative answer whose SOA minimum is below zero is not kept", () => {
+		const env = make();
+		const { entry } = put(env, {}, answerOf([], { rcode: 3, authorities: [soaOf("example.net.", 60, -5)] }));
+		expect(entry.answer.rcode).toBe(3);
+		expect(env.cache.size().entries).toBe(0);
+	});
+});
+
 describe("S5 cache: an answer that is too large (row 5.22)", () => {
 	it("5.22 becomes a SERVFAIL body, encoded once, kept until the entry expires, and never kept as stale", () => {
 		const stats = zeroStats();
@@ -361,8 +384,9 @@ describe("S5 cache: an answer that is too large (row 5.22)", () => {
 		const info = infoOf();
 		const key = cacheKey(info);
 		const entry = cache.put(key, info, answerOf(many));
+		expect(cache.fresh(key, false)).toBe(entry);
 		const bodies = new Set();
-		for (let i = 0; i < 10; i++) bodies.add(cache.body(cache.fresh(key) ?? entry));
+		for (let i = 0; i < 10; i++) bodies.add(cache.body(cache.fresh(key)));
 		expect(bodies.size).toBe(1);
 		const [body] = [...bodies];
 		expect(stats.oversize).toBe(1);
@@ -550,7 +574,6 @@ describe("S5 cache: memory and the cost of a hit", () => {
 		grow(40_000);
 		const many = cost();
 		expect(env.cache.size().entries).toBe(40_001);
-		console.log(`hit cost in microseconds: 0 others ${none.toFixed(3)}, 10,000 others ${some.toFixed(3)}, 40,000 others ${many.toFixed(3)}`);
 		// The structural row above is the proof. This only catches a cost that grows with the store: a hit that cost 50 µs
 		// at 40,000 entries when S2 used Map delete and set, and a hit here is a few hundredths of a microsecond.
 		expect(many).toBeLessThan(10);

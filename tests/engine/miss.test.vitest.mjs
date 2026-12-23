@@ -435,6 +435,7 @@ describe("S5 miss: failures and faults (rows 5.12, 5.13)", () => {
 		["a TTL that is not a number", { rcode: 0, answers: [a(NAME, "10.0.10.7", Number.NaN)], authorities: [] }],
 		["a negative TTL", { rcode: 0, answers: [a(NAME, "10.0.10.7", -1)], authorities: [] }],
 		["a SOA with no data", { rcode: 3, answers: [], authorities: [{ name: "example.net.", type: TYPE.SOA, class: CLASS.IN, ttl: 60 }] }],
+		["a SOA with a negative minimum", { rcode: 3, answers: [], authorities: [soaOf("example.net.", 60, -5)] }],
 		["a SOA with no minimum", { rcode: 3, answers: [], authorities: [{ ...soaOf("example.net.", 60, 0), data: { serial: 1 } }] }]
 	];
 	for (const [what, answer] of unusable) {
@@ -521,8 +522,13 @@ describe("S5 miss: an answer that is too large (row 5.22)", () => {
 		const env = make();
 		env.resolver.answer(NAME, TYPE.A, many());
 		const first = await ask(env);
+		expect(env.cache.fresh(keyOf(), false)).toBe(first.entry);
 		const bodies = new Set();
-		for (let i = 0; i < 10; i++) bodies.add(env.cache.body(env.cache.fresh(keyOf()) ?? first.entry));
+		for (let i = 0; i < 10; i++) {
+			const result = await ask(env);
+			expect(result).toMatchObject({ status: "ok", entry: first.entry });
+			bodies.add(env.cache.body(result.entry));
+		}
 		expect(bodies.size).toBe(1);
 		expect([...bodies][0].rcode).toBe(2);
 		expect(env.stats.oversize).toBe(1);
@@ -732,6 +738,18 @@ describe("S5 miss: isolated calls (rows 5.18, 5.20)", () => {
 		expect(env.cache.size().entries).toBeLessThan(before + 300);
 		expect(env.cache.lookup(keyOf(), { touch: false })).toBeNull();
 		expect(env.cache.fresh(cacheKey({ view: "lan", lan: true, route: undefined, dnssec: false, unchecked: false, type: TYPE.A, name: "f1.example.net." }), false)).toBeNull();
+	});
+
+	it("5.20 inside the retry window a lookup still makes its own call and never gets the stale answer", async () => {
+		const env = make();
+		const entry = await withExpired(env);
+		env.resolver.fail(NAME, "timeout");
+		expect(await ask(env)).toMatchObject({ status: "stale", entry });
+		expect(entry.retry).toBeGreaterThan(env.clock.now());
+		expect(env.resolver.calls).toHaveLength(2);
+		env.resolver.fail(NAME, "read-only");
+		expect(await ask(env, { isolated: true })).toMatchObject({ status: "failed", code: "read-only", cached: { expired: true } });
+		expect(env.resolver.calls).toHaveLength(3);
 	});
 
 	it("5.20 a normal failure of an isolated call may still give the stale answer, and starts no retry time", async () => {

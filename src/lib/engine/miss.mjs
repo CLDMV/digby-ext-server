@@ -79,8 +79,12 @@ function wellFormed(answer) {
 	let last = null;
 	for (const list of [answers, authorities]) {
 		for (const record of list) {
-			if (record === null || typeof record !== "object" || !Number.isInteger(record.type) || !Number.isFinite(record.ttl) || record.ttl < 0) return false;
-			if (record.type === TYPE_SOA && (record.data === null || typeof record.data !== "object" || !Number.isFinite(record.data.minimum))) return false;
+			if (record === null || typeof record !== "object" || !Number.isInteger(record.type)) return false;
+			if (!Number.isFinite(record.ttl) || record.ttl < 0) return false;
+			if (record.type === TYPE_SOA) {
+				const minimum = record.data?.minimum;
+				if (!Number.isFinite(minimum) || minimum < 0) return false;
+			}
 			if (record.type === TYPE_CNAME) {
 				if (record.data === null || typeof record.data !== "object" || typeof record.data.target !== "string") return false;
 				if (list === answers) last = record.data.target;
@@ -220,7 +224,8 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 		};
 		const call = { key, info, isolated, controller, waiters: new Set(), timer: null, done: false };
 		// the call's own deadline is a failure, and ends the call (section 8.2)
-		call.timer = timers.set(() => finish(call, { why: { code: "timeout", error: { code: 22 }, message: null }, abort: true }), current.pending.deadline);
+		const timeout = { why: { code: "timeout", error: { code: 22 }, message: null }, abort: true };
+		call.timer = timers.set(() => finish(call, timeout), current.pending.deadline);
 		if (isolated) isolatedCalls.add(call);
 		else calls.set(key, call);
 		let promise;
@@ -253,7 +258,17 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 	 * - `{ status: "ok", entry }`: a good answer, from the call or one the query joined
 	 * - `{ status: "stale", entry, error, reason }`: the expired copy, in the place of a failure (section 8.3)
 	 * - `{ status: "failed", error, reason, code, message, cached }`: SERVFAIL; `error` is the extended error or null
-	 * - `{ status: "busy" }`: 20 isolated calls are running already
+	 * - `{ status: "busy" }`: 20 isolated calls are running already. It is its own status, not a failure, because the
+	 *   caller (`lookup`) has to tell "the resolver is saturated" from "the resolver failed" and a failure would be cached
+	 *
+	 * The stale error is 3 ("Stale Answer"), or 19 ("Stale NXDOMAIN Answer") when the expired entry is an NXDOMAIN, as
+	 * RFC 8914 names them; a caller that overrides it (section 6.8) does so on the result. A timeout is 22, unreachable 23
+	 * and bogus 6, the RFC 8914 codes for those causes; other failures carry none.
+	 *
+	 * A call is owned by the query that starts it: `stop` and `address` of a joined call are the starter's, which is sound
+	 * because the key carries the view, the LAN flag and the route that decide what they return. `dnssec` and the client
+	 * fields are not part of the signature of 8.2 and belong there: the call needs the DO and CD bits, and the limits
+	 * need the client's address and whether it is internal.
 	 * @param {object} args
 	 * @param {string} args.key - the cache key (section 8.1)
 	 * @param {{ name: string, type: number, class: number }} args.question - the name folded
@@ -330,7 +345,8 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 		/** End every call and settle every waiter. Nothing is left running, and nothing new starts. */
 		close() {
 			closed = true;
-			for (const call of [...calls.values(), ...isolatedCalls]) finish(call, { why: { code: "closed", error: null, message: null }, abort: true, closing: true });
+			const why = { code: "closed", error: null, message: null };
+			for (const call of [...calls.values(), ...isolatedCalls]) finish(call, { why, abort: true, closing: true });
 		}
 	};
 }

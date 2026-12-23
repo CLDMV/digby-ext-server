@@ -135,7 +135,7 @@ function lifetimeOf(answer, info, policy) {
  * @param {{ now: () => number }} options.clock - the injected clock, in monotonic milliseconds
  * @param {object} options.policy - the validated policy; `cache.*` and `stale.*` are read
  * @param {{ body: Function }} options.reply - the reply makers; `body` encodes an answer and counts `oversize`
- * @param {Function} [options.format] - `wire.record.format`, used by `dump`
+ * @param {Function} options.format - `wire.record.format`, used by `dump`
  * @returns {object}
  */
 export function createCache({ clock, policy, reply, format }) {
@@ -150,6 +150,8 @@ export function createCache({ clock, policy, reply, format }) {
 	function remove(entry) {
 		entries.delete(entry.key);
 		unlink(entry);
+		entry.before = null;
+		entry.after = null;
 		total -= entry.size;
 	}
 
@@ -302,7 +304,13 @@ export function createCache({ clock, policy, reply, format }) {
 			if (clock.now() < entry.expires) return { state: entry.failure === null ? "fresh" : "failure", entry };
 			if (entry.failure !== null) return null;
 			if (touch && entry.body === null) {
-				makeBody(entry);
+				try {
+					makeBody(entry);
+				} catch {
+					// An answer the codec can't encode can't be served stale either: drop it and let the caller ask again.
+					remove(entry);
+					return null;
+				}
 				if (clock.now() >= entry.stale) {
 					if (entries.get(entry.key) === entry) remove(entry);
 					return null;
@@ -326,7 +334,7 @@ export function createCache({ clock, policy, reply, format }) {
 			const entry = makeEntry(key, info, answer, now, ttl ?? 0, null);
 			const old = entries.get(key);
 			if (old !== undefined) remove(old);
-			if (ttl === null || ttl === 0 || closed) return entry;
+			if (ttl === null || ttl <= 0 || closed) return entry;
 			add(entry);
 			return entry;
 		},

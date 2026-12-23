@@ -105,7 +105,8 @@ export function createResolver() {
 	}
 
 	function resolve(question, options) {
-		calls.push({ question: { ...question }, options, signal: options.signal, route: options.route, view: options.view, isolated: options.isolated });
+		const { signal, route, view, isolated } = options;
+		calls.push({ question: { ...question }, options, signal, route, view, isolated });
 		sent.push(question.name);
 		lookUpServers(question, options);
 		if (holds.has(question.name)) {
