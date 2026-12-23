@@ -272,6 +272,14 @@ describe("activations (rows 1.24, 1.28)", () => {
 		expect(refusalOf(() => place(hold(4, { activation: "A" })))).toMatchObject({ code: "HOLD_ENDED", field: "activation" });
 	});
 
+	it("keeps a release that came from the next activation across that activation's first push (row 1.24)", () => {
+		push();
+		release({ activation: "B", number: 5 });
+		push({ activation: "B" });
+		expect(refusalOf(() => place(hold(5, { activation: "B" })))).toMatchObject({ code: "HOLD_ENDED", field: "number" });
+		expect(refusalOf(() => place(hold(6, { activation: "B" })))).toBeNull();
+	});
+
 	it("keeps a release of its own activation across that activation's push (row 1.24)", () => {
 		push({ activation: "B" });
 		release({ activation: "B", number: 5 });
@@ -445,6 +453,11 @@ describe("clear (row 1.29)", () => {
 		clearPointers();
 		expect(inspect()).toEqual({ holds: [], remembered: [], pushed: null, strict: base });
 		expect(refusalOf(() => place(hold(1, { activation: "C" })))).toBeNull();
+		release({ activation: "C", number: 1 });
+		release({ activation: "C", number: 2 });
+		place(hold(3, { activation: "C" }));
+		// Nothing is served before the first push of the new activation: a hold or release must not bring the old zones back.
+		expect(current("zones")).toBeNull();
 		push({ activation: "C" });
 		expect(inspect().strict).toBeGreaterThanOrEqual(base);
 		expect(held()).toBe("outside");
