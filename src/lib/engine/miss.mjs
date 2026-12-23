@@ -96,7 +96,11 @@ function chained(answers, name, next) {
 		current = target;
 		links++;
 	}
-	if (next !== null && next !== undefined) return typeof next === "string" && links > 0 && fold(next) === current;
+	if (next !== null && next !== undefined) {
+		if (typeof next !== "string" || links === 0 || fold(next) !== current) return false;
+		// a part that goes on holds only the chain and its signatures (section 3.3)
+		return answers.every((record) => record.type === TYPE_CNAME || record.type === TYPE_RRSIG || record.type === TYPE_DNAME);
+	}
 	if (links === 0) return true;
 	for (const record of answers) {
 		if (record.type === TYPE_CNAME || record.type === TYPE_RRSIG || record.type === TYPE_DNAME) continue;
@@ -281,7 +285,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 		const asked = call.overflow || call.asked.size > 0 ? [...call.asked.values()] : null;
 		const detail = { asked, zones: call.zones, address: call.address };
 		let entry = null;
-		let faulted = false;
+		let faulted = outcome.faulted === true;
 		// Whatever the cache throws, the queries waiting on this call get their result (stale answer or failure) and the fault is counted once.
 		try {
 			if (outcome.answer !== undefined) {
@@ -322,7 +326,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 		if (!wellFormed(answer, call.info)) {
 			// a lookup raises no counter (section 12.3)
 			if (!call.isolated) stats.fault++;
-			finish(call, { why: { code: null, error: null, message: null } });
+			finish(call, { why: { code: null, error: null, message: null }, faulted: true });
 			return;
 		}
 		// RFC 9520 section 3.2: every rcode but NOERROR and NXDOMAIN is a failure, and the client gets SERVFAIL

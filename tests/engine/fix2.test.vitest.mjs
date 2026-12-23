@@ -119,6 +119,20 @@ describe("S5 fix2 point 1: finish settles every waiting query, whatever throws",
 		expect(env.miss.size()).toMatchObject({ calls: 0, open: 0, waiting: 0 });
 	});
 
+	it("fix2.1.10 a refused part and then cache.fail throws: the fault is counted once, not twice", async () => {
+		const env = make();
+		env.cache.fail = thrower;
+		const got = [];
+		const seen = await unhandledDuring(async () => {
+			ask(env, outside).then((result) => got.push(result));
+			env.calls[0].done(part([cname("b.example.net.", "c.example.net."), cname(NAME, "b.example.net.")]));
+			await settled();
+		});
+		expect(got.map((result) => result.status)).toEqual(["failed"]);
+		expect(env.stats.fault).toBe(1);
+		expect(seen).toEqual([]);
+	});
+
 	it("fix2.1.5 cache.put throws something that isn't a size error and cache.fail throws too: the query still gets its failure", async () => {
 		const env = make();
 		env.cache.put = thrower;
@@ -211,6 +225,8 @@ describe("S5 fix2 point 3: wellFormed gets the question and refuses a part that 
 		["next: null with the address owned by a name outside the chain", part([cname(NAME, A1), a("host.example.net.", "10.0.10.7")])],
 		["next: null, a hosted name's own address after a chain that ends elsewhere", part([cname(NAME, "out.example.org."), a("host.example.net.", "10.0.10.7")])],
 		["a next that is the middle of the chain", part([cname(NAME, A1), cname(A1, B1)], { next: A1 })],
+		["a next with a record that isn't part of the chain", part([cname(NAME, A1), a("host.example.net.", "10.0.10.7")], { next: A1 })],
+		["a next with the address of the chain's end beside it", part([cname(NAME, A1), a(A1, "10.0.10.7")], { next: A1 })],
 		["a next after a part with no chain at all", part([a(NAME, "10.0.10.7")], { next: A1 })]
 	];
 	for (const [label, answer] of refusedRows) {

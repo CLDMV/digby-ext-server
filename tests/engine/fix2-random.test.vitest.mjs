@@ -95,7 +95,7 @@ function reference(type, part, fault) {
 	}
 	if (new Set(route).size !== route.length) return false;
 	const end = route[route.length - 1];
-	if (part.next !== null) return listed.length > 0 && lower(part.next) === end;
+	if (part.next !== null) return listed.length > 0 && lower(part.next) === end && part.answers.every((record) => [TYPE.CNAME, 46, 39].includes(record.type));
 	if (fault === "owner" || listed.length === 0) return true;
 	return part.answers.every((record) => [TYPE.CNAME, 46, 39].includes(record.type) || lower(record.name) === end);
 }
