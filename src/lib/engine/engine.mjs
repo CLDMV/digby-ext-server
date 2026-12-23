@@ -153,7 +153,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 	 * @returns {object} `{ view, recursion, internal, isLan }`
 	 */
 	function classify(g, text, listener) {
-		const key = `${text}|${listener}`;
+		const key = listener === null ? text : `${text}|${listener}`;
 		let client = g.clients.get(key);
 		if (client !== undefined) return client;
 		client = g.views.classify(text, listener);
@@ -624,7 +624,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 				resolver: false,
 				cache: { ...cache.size(), limit: current.cache.size },
 				bodies,
-				pending: { total: open.open, limit: current.pending.total },
+				pending: { total: open.waiting, limit: current.pending.total },
 				counters: copyStats(stats),
 				listeners: []
 			};
