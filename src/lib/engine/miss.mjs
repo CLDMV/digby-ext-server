@@ -75,8 +75,9 @@ function fold(name) {
 /**
  * Whether the CNAMEs of a part are ONE chain in order from the question's name (section 3.3, 21.7), for a question of any type but CNAME
  * and ANY. Each CNAME's owner is where the one before it ended, no name is visited twice, and `next` is where the chain ended. With
- * no `next`, the records that are not CNAME, RRSIG or DNAME belong to the end of the chain, when there is a chain: so a name of ours
- * can't be given an address that the chain never reached. Letter case doesn't matter.
+ * no `next`, the records that are not CNAME, RRSIG or DNAME belong to the end of the chain, which is the question's own name when
+ * there is no chain: so a name of ours can't be given an address that the chain never reached. With a `next` the part holds only the
+ * chain and its signatures. Letter case doesn't matter.
  * @param {object[]} answers
  * @param {string} name - the question's name
  * @param {unknown} next
@@ -101,7 +102,6 @@ function chained(answers, name, next) {
 		// a part that goes on holds only the chain and its signatures (section 3.3)
 		return answers.every((record) => record.type === TYPE_CNAME || record.type === TYPE_RRSIG || record.type === TYPE_DNAME);
 	}
-	if (links === 0) return true;
 	for (const record of answers) {
 		if (record.type === TYPE_CNAME || record.type === TYPE_RRSIG || record.type === TYPE_DNAME) continue;
 		if (fold(record.name) !== current) return false;
@@ -120,7 +120,6 @@ function wellFormed(answer, question) {
 	const { rcode, answers, authorities, next } = answer;
 	if (!Number.isInteger(rcode) || rcode < 0 || rcode > 4095) return false;
 	if (!Array.isArray(answers) || !Array.isArray(authorities)) return false;
-	let last = null;
 	for (const list of [answers, authorities]) {
 		for (const record of list) {
 			if (record === null || typeof record !== "object" || !Number.isInteger(record.type)) return false;
@@ -131,13 +130,16 @@ function wellFormed(answer, question) {
 			}
 			if (record.type === TYPE_CNAME) {
 				if (record.data === null || typeof record.data !== "object" || typeof record.data.target !== "string") return false;
-				if (list === answers) last = record.data.target;
 			}
 		}
 	}
+	// an error reply is a failure whatever its records say, so a badly ordered chain in one is no fault
+	if (rcode !== 0 && rcode !== 3) return true;
 	if (question.type !== TYPE_CNAME && question.type !== TYPE_ANY) return chained(answers, question.name, next);
-	if (next === null || next === undefined) return true;
-	return typeof next === "string" && last !== null && fold(next) === fold(last);
+	// a CNAME or ANY question is about the records at the name itself: nothing is followed, so there is no next and nothing else is owned
+	if (next !== null && next !== undefined) return false;
+	const own = fold(question.name);
+	return answers.every((record) => typeof record.name === "string" && fold(record.name) === own);
 }
 
 /**
@@ -229,6 +231,16 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 		return found === null || found.state === "failure" ? null : found;
 	}
 
+	/** The look of a timer: a throw in it is a fault (not for a lookup) and counts as nothing found, so the ordinary failure follows. */
+	function lookSafely(waiter) {
+		try {
+			return look(waiter);
+		} catch {
+			if (!waiter.isolated) stats.fault++;
+			return null;
+		}
+	}
+
 	/** What a waiter gets when the call failed. */
 	function failure(waiter, why) {
 		const { code, error, message } = why;
@@ -249,14 +261,14 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 
 	/** The query's own deadline is here while its call runs: the copy there is, else SERVFAIL with extended error 22 (L1). */
 	function atDeadline(waiter) {
-		const found = look(waiter);
+		const found = lookSafely(waiter);
 		if (found !== null) settle(waiter, found.state === "fresh" ? ok(found.entry) : stale(found.entry, "deadline"));
 		else settle(waiter, failed({ code: 22 }, "deadline"));
 	}
 
 	/** `stale.wait` has passed: send what the cache has, or wait on to the deadline with a second timer (clause 7). */
 	function atWait(waiter) {
-		const found = look(waiter);
+		const found = lookSafely(waiter);
 		if (found !== null) {
 			settle(waiter, found.state === "fresh" ? ok(found.entry) : stale(found.entry, "wait"));
 			return;
@@ -303,6 +315,14 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 		} catch {
 			entry = null;
 			if (!call.isolated && !faulted) stats.fault++;
+			// the failure is still remembered, with an empty `asked` list ("asked too much") that can't pass the size limit again
+			if (stores && !outcome.closing && outcome.why !== undefined) {
+				try {
+					cache.fail(call.key, call.info, outcome.why.error, { ...detail, asked: [] });
+				} catch {
+					// nothing more can be done: the queries below still get their result, and the next query asks again at once
+				}
+			}
 		}
 		const waiters = [...call.waiters];
 		call.waiters.clear();
