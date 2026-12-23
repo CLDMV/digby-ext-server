@@ -58,7 +58,7 @@ function make(policy, reply) {
 	const clock = createClock();
 	const given = readPolicy(policy);
 	const made = reply ?? createReply({ wire, stats });
-	const cache = createCache({ clock, policy: given, reply: made, format: wire.record.format });
+	const cache = createCache({ clock, policy: given, reply: made, format: wire.record.format, stats });
 	return { stats, clock, cache, policy: given };
 }
 
@@ -282,9 +282,9 @@ describe("S5 cache: size (rows 5.10, 5.23)", () => {
 		}
 		expect(env.cache.size().size).toBeLessThanOrEqual(MIB);
 		expect(env.cache.size().entries).toBeLessThan(1200);
-		expect(env.cache.fresh(keys[0], false)).not.toBeNull();
-		expect(env.cache.fresh(keys[1], false)).toBeNull();
-		expect(env.cache.fresh(cacheKey(infoOf({ name: "n1199.example.net." })), false)).not.toBeNull();
+		expect(env.cache.fresh(keys[0], { touch: false })).not.toBeNull();
+		expect(env.cache.fresh(keys[1], { touch: false })).toBeNull();
+		expect(env.cache.fresh(cacheKey(infoOf({ name: "n1199.example.net." })), { touch: false })).not.toBeNull();
 	});
 
 	it("5.10 a smaller cache.size evicts at once", () => {
@@ -302,43 +302,95 @@ describe("S5 cache: size (rows 5.10, 5.23)", () => {
 		const big = put(env, { name: "big.example.net." }, answerOf(many));
 		expect(big.entry.answer.answers).toHaveLength(6000);
 		expect(env.cache.size().entries).toBe(50);
-		expect(env.cache.fresh(big.key, false)).toBeNull();
+		expect(env.cache.fresh(big.key, { touch: false })).toBeNull();
 	});
 
-	it("5.23 an entry counts 900 + 200 per record of the answer + 2 x the key + the body, and a SERVFAIL body is counted too", () => {
+	// The formula of section 21.4 with clause 9, worked out by hand. The name "www.example.net." is 16 characters: 40 + 2 x 16 = 72.
+	// A record is 160, its owner's name, and what its data holds: a string 40 + 2 x its length, a byte array 256 (384 over 64
+	// octets) + its length, a list 200 + 16 per item, any other object 40 + 16 per field. The plain numbers in `data` are in the 160.
+	const entryOf = (key, records) => 900 + 2 * key.length + records;
+	const one = (answers, over = {}) => {
 		const env = make();
+		const { entry, key } = put(env, {}, answerOf(answers, over));
+		return { env, entry, key };
+	};
+
+	it("5.23 an A record: 160 + 72 for its name + 58 for the address, by hand 290", () => {
+		const { entry, key } = one([a("www.example.net.", "10.0.10.7", 300)]);
+		expect(entry.size).toBe(entryOf(key, 290));
+		expect(entry.size).toBe(900 + 2 * key.length + 290);
+	});
+
+	it("5.23 a CNAME record: 160 + 72 + 74 for the target = 306", () => {
+		const { entry, key } = one([cname("www.example.net.", "host.example.net.", 300)], { next: "host.example.net." });
+		expect(entry.size).toBe(entryOf(key, 306));
+	});
+
+	it("5.23 a TXT record of two strings of 5 and 70 octets: 160 + 72 + a list of 200 + 2 x 16 + (256 + 5) + (384 + 70) = 1,179", () => {
+		const txt = { name: "www.example.net.", type: TYPE.TXT, class: CLASS.IN, ttl: 300, data: { strings: [new Uint8Array(5), new Uint8Array(70)] } };
+		const { entry, key } = one([txt]);
+		expect(entry.size).toBe(entryOf(key, 1179));
+	});
+
+	it("5.23 an NSEC record: 160 + 72 + 68 for the next name + a list of 200 + 3 x 16 = 548", () => {
+		const nsec = { name: "www.example.net.", type: 47, class: CLASS.IN, ttl: 300, data: { next: "b.example.net.", types: [1, 28, 46] } };
+		const { entry, key } = one([nsec]);
+		expect(entry.size).toBe(entryOf(key, 548));
+	});
+
+	it("5.23 an SVCB record: 160 + 72 + 72 for the target + a list of 200 + 16 holding an object of 40 + 2 x 16 with 48 for the key and a list of 200 + 2 x 16 of two strings of 44 = 960", () => {
+		const svcb = {
+			name: "www.example.net.",
+			type: 64,
+			class: CLASS.IN,
+			ttl: 300,
+			data: { priority: 1, target: "svc.example.net.", params: [{ key: "alpn", value: ["h2", "h3"] }] }
+		};
+		const { entry, key } = one([svcb]);
+		expect(entry.size).toBe(entryOf(key, 960));
+	});
+
+	it("5.23 the records of the authority section count the same, and the body is added when it is made, a SERVFAIL body included", () => {
 		const records = [a("www.example.net.", "10.0.10.7", 300), a("www.example.net.", "10.0.10.8", 300), a("www.example.net.", "10.0.10.9", 300)];
-		const { entry, key } = put(env, {}, answerOf(records, { authorities: [soaOf("example.net.", 300, 300)] }));
-		const bare = 900 + 200 * 4 + 2 * key.length;
-		expect(env.cache.size().size).toBe(bare);
-		expect(entry.size).toBe(bare);
+		const { env, entry, key } = one(records, { authorities: [soaOf("example.net.", 300, 300)] });
+		// three A records of 290, and the SOA: 160 + "example.net." (12 characters) + mname (16) + rname "hostmaster.example.net." (23)
+		const soaRecord = 160 + (40 + 2 * 12) + (40 + 2 * 16) + (40 + 2 * 23);
+		expect(entry.size).toBe(entryOf(key, 3 * 290 + soaRecord));
+		expect(env.cache.size().size).toBe(entry.size);
 		const body = env.cache.body(entry);
-		expect(env.cache.size().size).toBe(bare + body.bytes.length);
+		expect(env.cache.size().size).toBe(entry.size);
+		expect(entry.size).toBe(entryOf(key, 3 * 290 + soaRecord) + body.bytes.length);
 
 		const big = make();
 		const many = Array.from({ length: 5000 }, (_, i) => a("www.example.net.", `10.${(i >> 8) & 255}.${i & 255}.1`, 60));
 		const huge = put(big, {}, answerOf(many));
-		const hugeBare = 900 + 200 * 5000 + 2 * huge.key.length;
-		expect(big.cache.size().size).toBe(hugeBare);
+		const bare = huge.entry.size;
+		expect(bare).toBeGreaterThan(1_000_000);
 		const servfail = big.cache.body(huge.entry);
 		expect(servfail.rcode).toBe(2);
-		expect(big.cache.size().size).toBe(hugeBare + servfail.bytes.length);
+		expect(big.cache.size().size).toBe(bare + servfail.bytes.length);
 	});
 
 	it("5.23 a body made later that takes the cache over its limit pushes out the oldest entry", () => {
 		const env = make({ cache: { size: MIB } });
-		const list = (name, count) => Array.from({ length: count }, (_, i) => a(name, `10.0.${(i >> 8) & 255}.${i & 255}`, 3600));
-		const first = put(env, { name: "first.example.net." }, answerOf(list("first.example.net.", 2000)));
-		const second = put(env, { name: "second.example.net." }, answerOf(list("second.example.net.", 2000)));
-		const third = put(env, { name: "third.example.net." }, answerOf(list("third.example.net.", 1200)));
+		// every record the same shape, so every entry counts 900 + 2 x key + 286 per record exactly
+		const list = (count) => Array.from({ length: count }, () => a("t.example.net.", "10.0.10.7", 3600));
+		const first = put(env, { name: "first.example.net." }, answerOf(list(1500)));
+		const second = put(env, { name: "second.example.net." }, answerOf(list(1500)));
+		const room = MIB - env.cache.size().size;
+		const key = cacheKey(infoOf({ name: "third.example.net." }));
+		// leave 5,000 octets, less than the body of the answer
+		const count = Math.floor((room - 900 - 2 * key.length - 5000) / 286);
+		const third = put(env, { name: "third.example.net." }, answerOf(list(count)));
 		const before = env.cache.size();
 		expect(before.entries).toBe(3);
 		expect(before.size).toBeLessThan(MIB);
+		expect(MIB - before.size).toBeLessThan(5000 + 286);
 		const body = env.cache.body(third.entry);
 		expect(before.size + body.bytes.length).toBeGreaterThan(MIB);
-		expect(env.cache.fresh(first.key, false)).toBeNull();
-		expect(env.cache.fresh(second.key, false)).not.toBeNull();
-		expect(env.cache.fresh(third.key, false)).toBe(third.entry);
+		expect(env.cache.fresh(first.key, { touch: false })).toBeNull();
+		expect(env.cache.fresh(second.key, { touch: false })).not.toBeNull();
+		expect(env.cache.fresh(third.key, { touch: false })).toBe(third.entry);
 		expect(env.cache.size().size).toBeLessThanOrEqual(MIB);
 	});
 });
@@ -348,14 +400,16 @@ describe("S5 cache: an answer the codec can't encode", () => {
 		const real = createReply({ wire, stats: zeroStats() });
 		const env = make({}, {
 			...real,
-			body() {
-				throw new Error("cannot encode");
+			body(question, result) {
+				if (result.rcode !== 2) throw new Error("cannot encode");
+				return real.body(question, result);
 			}
 		});
 		const { key } = put(env, {}, answerOf([a("www.example.net.", "10.0.10.7", 60)]));
 		env.clock.advance(61_000);
 		expect(env.cache.lookup(key)).toBeNull();
 		expect(env.cache.size().entries).toBe(0);
+		expect(env.stats.fault).toBe(1);
 	});
 
 	it("8.1 a negative answer whose SOA minimum is below zero is not kept", () => {
@@ -379,12 +433,12 @@ describe("S5 cache: an answer that is too large (row 5.22)", () => {
 				return real.body(question, result);
 			}
 		};
-		const cache = createCache({ clock, policy: readPolicy(), reply, format: wire.record.format });
+		const cache = createCache({ clock, policy: readPolicy(), reply, format: wire.record.format, stats });
 		const many = Array.from({ length: 5000 }, (_, i) => a("www.example.net.", `10.${(i >> 8) & 255}.${i & 255}.1`, 60));
 		const info = infoOf();
 		const key = cacheKey(info);
 		const entry = cache.put(key, info, answerOf(many));
-		expect(cache.fresh(key, false)).toBe(entry);
+		expect(cache.fresh(key, { touch: false })).toBe(entry);
 		const bodies = new Set();
 		for (let i = 0; i < 10; i++) bodies.add(cache.body(cache.fresh(key)));
 		expect(bodies.size).toBe(1);
@@ -420,8 +474,8 @@ describe("S5 cache: flush and dump (row 5.11)", () => {
 		const env = make();
 		fill(env);
 		expect(env.cache.flush({ name: "example.net.", below: true })).toEqual({ removed: 8 });
-		expect(env.cache.fresh(cacheKey(infoOf({ name: "badexample.net." })), false)).not.toBeNull();
-		expect(env.cache.fresh(cacheKey(infoOf({ name: "x.example.org." })), false)).not.toBeNull();
+		expect(env.cache.fresh(cacheKey(infoOf({ name: "badexample.net." })), { touch: false })).not.toBeNull();
+		expect(env.cache.fresh(cacheKey(infoOf({ name: "x.example.org." })), { touch: false })).not.toBeNull();
 		expect(env.cache.size().entries).toBe(4);
 	});
 
@@ -583,9 +637,10 @@ describe("S5 cache: memory and the cost of a hit", () => {
 
 describe("S5 the engine files stay pure", () => {
 	for (const file of ["cache.mjs", "miss.mjs"]) {
-		it(`${file} imports nothing, and reads no clock, timer or random source of its own`, () => {
+		it(`${file} imports ${file === "cache.mjs" ? "only the names of S1" : "nothing"}, and reads no clock, timer or random source of its own`, () => {
 			const text = readFileSync(new URL(`../../src/lib/engine/${file}`, import.meta.url), "utf8");
-			expect(text).not.toMatch(/^\s*import\s/m);
+			const imports = [...text.matchAll(/^\s*import\s[^;]*?from\s+"([^"]+)"/gm)].map((match) => match[1]);
+			expect(imports).toEqual(file === "cache.mjs" ? ["./names.mjs"] : []);
 			expect(text).not.toMatch(/\brequire\(|\bimport\(/);
 			expect(text).not.toMatch(/Date\.now|new Date|performance\.|setTimeout|setInterval|setImmediate|queueMicrotask|Math\.random|process\./);
 		});

@@ -69,6 +69,20 @@ await self.server.snapshot.zones.release({ activation: "01JF…", number: 7 }); 
 
 The index and the holds live in `src/lib/engine/intake.mjs`, `src/lib/engine/holds.mjs` and `src/lib/holds.mjs`. Like the classifier pointer they are server-internal and cleared at `activate`; the `strict` counter is the one thing that is not.
 
+## The answer cache and the misses (CLDMV/digby#13)
+
+Answers the resolver fetches are kept in `src/lib/engine/cache.mjs` and fetched through `src/lib/engine/miss.mjs`. Both take everything from their caller and import only the name helpers.
+
+**What a kept answer may be used for.** While a call runs, the resolver may ask our zones about a name server (`address(host, from)`). The call notes each different answer it got (up to 64 different lines), and the entry it leaves keeps that list. A later query uses the entry only if its own zones say exactly the same for every line, which is checked once per zones index and remembered. If one line differs the entry does not exist for that query: it isn't served fresh, it isn't served stale, it is not read as a failure, and it gives no retry time. A call that asked more than 64 different lines hands its answer to the queries waiting for it and keeps nothing.
+
+**What can still go out after a hosted record is edited, and why.** Devices keep what they were given for the TTL of the record, and nothing here can take that back. A query that was already waiting on a call when the edit reached the server may still get the old version of a hosted record, for at most 4 s (the deadline of one query). Nothing learnt through the old data goes out once the edit has reached the server, which is 0.25 to 5 s after the save.
+
+**Calls.** A query joins a running call only if it runs under the same `strict` counter; otherwise it starts its own call, which takes the place. A call that lost its place (replaced, flushed, or one that asked too much) still answers its waiters, and stores nothing: no answer, no failure, no retry time. `miss.flush` is called before `cache.flush` with the same argument. Calls a client started count as open from start to end, in total and per client address (`pending.total`, `pending.client`, `pending.internal`); a new call over the limit is answered stale or SERVFAIL and counted in `pending.refused`. Lookups are limited to 20 together.
+
+**Waiting queries hold no copy.** A waiting query looks into the cache with its own zones and the policy of that moment when it needs a copy: at `stale.wait` and when its call fails or its deadline comes. At `stale.wait` with nothing usable it waits on to its deadline with a second timer. `stale.enabled` and `stale.window` apply to the copies already kept, in both directions, so an entry past its window is kept until it is evicted by size, because a longer window may bring it back.
+
+**Memory.** An entry counts 900 + 2 x the key + what its records hold (a record 160 plus its parts: a string 40 + 2 per character, a byte array 256 + its length or 384 + its length over 64 octets, a list 200 + 16 per item, any other object 40 + 16 per field), plus its body once made. One entry counts at most 2 MiB before its body; an answer over it is a fault and a failure, and is never encoded.
+
 ## The sectional layout
 
 Both halves are slothlet trees mounted at `ext.<app>.server` — the node tree on the

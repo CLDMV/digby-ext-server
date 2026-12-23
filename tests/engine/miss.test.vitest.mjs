@@ -31,6 +31,8 @@ import { createResolver } from "../helpers/resolver.mjs";
 const NAME = "www.example.net.";
 const NEVER = () => false;
 const NOBODY = () => null;
+const NO_DNSSEC = { wanted: false, unchecked: false };
+const ZERO = { calls: 0, open: 0, isolated: 0, lookups: 0, waiting: 0, addresses: 0, starters: 0 };
 
 function soaOf(name, ttl, minimum) {
 	return {
@@ -59,15 +61,15 @@ function make({ policy, resolve } = {}) {
 	const stats = zeroStats();
 	const clock = createClock();
 	const given = readPolicy(policy);
-	const cache = createCache({ clock, policy: given, reply: createReply({ wire, stats }), format: wire.record.format });
+	const cache = createCache({ clock, policy: given, reply: createReply({ wire, stats }), format: wire.record.format, stats });
 	const resolver = createResolver();
 	const miss = createMiss({ stats, clock, timers: clock.timers, policy: given, cache, resolve: resolve === undefined ? resolver.resolve : resolve });
-	return { stats, clock, cache, resolver, miss, policy: given };
+	return { stats, clock, cache, resolver, miss, policy: given, zones: {} };
 }
 
 /** One query's way into `fetch`. */
 function ask(env, over = {}) {
-	const { name = NAME, type = TYPE.A, view = "lan", lan = true, address = "10.0.10.50", internal = false, route = null, dnssec, addressFn = NOBODY, stop = NEVER, ...rest } = over;
+	const { name = NAME, type = TYPE.A, view = "lan", lan = true, address = "10.0.10.50", internal = false, route = null, dnssec = NO_DNSSEC, addressFn = NOBODY, stop = NEVER, ...rest } = over;
 	const key = cacheKey({ view, lan, route: route?.id, dnssec: Boolean(dnssec?.wanted), unchecked: Boolean(dnssec?.unchecked), type, name });
 	return env.miss.fetch({
 		key,
@@ -78,6 +80,8 @@ function ask(env, over = {}) {
 		stop,
 		address: addressFn,
 		dnssec,
+		strict: 0,
+		zones: env.zones,
 		...rest
 	});
 }
@@ -98,7 +102,7 @@ async function withExpired(env, answer = good(), over = {}) {
 	const first = await ask(env, over);
 	expect(first.status).toBe("ok");
 	env.clock.advance(301_000);
-	expect(env.cache.fresh(keyOf(over), false)).toBeNull();
+	expect(env.cache.fresh(keyOf(over), { touch: false })).toBeNull();
 	return first.entry;
 }
 
@@ -136,7 +140,7 @@ describe("S5 miss: one call per question (rows 5.1, 5.3, 5.9)", () => {
 		expect(new Set(results.map((result) => result.entry)).size).toBe(1);
 		expect(env.resolver.calls).toHaveLength(1);
 		expect(env.stats.pending.now).toBe(0);
-		expect(env.miss.size()).toEqual({ calls: 0, isolated: 0, waiting: 0, addresses: 0 });
+		expect(env.miss.size()).toEqual(ZERO);
 		expect(env.clock.pending()).toBe(0);
 	});
 
@@ -164,7 +168,11 @@ describe("S5 miss: one call per question (rows 5.1, 5.3, 5.9)", () => {
 		env.resolver.answer(NAME, TYPE.A, good());
 		const route = { kind: "forward", id: "corp.example.net.#one", zone: "corp.example.net.", to: ["10.0.10.53:53"] };
 		const stop = () => false;
-		const address = () => null;
+		const seen = [];
+		const address = (host, from) => {
+			seen.push([host, from]);
+			return null;
+		};
 		await ask(env, { view: "guest", route, dnssec: { wanted: true, unchecked: false }, stop, addressFn: address });
 		const [call] = env.resolver.calls;
 		expect(call.question).toEqual({ name: NAME, type: TYPE.A, class: CLASS.IN });
@@ -172,7 +180,9 @@ describe("S5 miss: one call per question (rows 5.1, 5.3, 5.9)", () => {
 		expect(call.options.route).toBe(route);
 		expect(call.options.dnssec).toEqual({ wanted: true, unchecked: false });
 		expect(call.options.stop).toBe(stop);
-		expect(call.options.address).toBe(address);
+		// the call is handed a function that notes what `address` gives, and passes both arguments and the result through
+		expect(call.options.address("ns.example.org.", route)).toBeNull();
+		expect(seen).toEqual([["ns.example.org.", route]]);
 		expect(call.options.isolated).toBe(false);
 		expect(call.signal.aborted).toBe(false);
 	});
@@ -204,7 +214,7 @@ describe("S5 miss: the limits (row 5.4)", () => {
 		held.fail("unreachable");
 		const results = await Promise.all(waiting);
 		expect(results.every((result) => result.status === "failed" && result.error.code === 23)).toBe(true);
-		expect(env.miss.size()).toEqual({ calls: 0, isolated: 0, waiting: 0, addresses: 0 });
+		expect(env.miss.size()).toEqual(ZERO);
 		expect(env.stats.pending.now).toBe(0);
 	});
 
@@ -217,7 +227,7 @@ describe("S5 miss: the limits (row 5.4)", () => {
 		env.clock.advance(4000);
 		const results = await Promise.all(waiting);
 		expect(results.every((result) => result.status === "failed")).toBe(true);
-		expect(env.miss.size()).toEqual({ calls: 0, isolated: 0, waiting: 0, addresses: 0 });
+		expect(env.miss.size()).toEqual(ZERO);
 		expect(env.stats.pending.now).toBe(0);
 		expect(env.clock.pending()).toBe(0);
 	});
@@ -488,7 +498,7 @@ describe("S5 miss: failures and faults (rows 5.12, 5.13)", () => {
 		const results = await Promise.all([...waiting, isolated]);
 		expect(results.every((result) => result.status === "failed" && result.reason === "closed")).toBe(true);
 		expect(env.resolver.calls.every((call) => call.signal.aborted)).toBe(true);
-		expect(env.miss.size()).toEqual({ calls: 0, isolated: 0, waiting: 0, addresses: 0 });
+		expect(env.miss.size()).toEqual(ZERO);
 		expect(env.stats.pending.now).toBe(0);
 		expect(env.clock.pending()).toBe(0);
 		expect(env.cache.size().entries).toBe(0);
@@ -522,7 +532,7 @@ describe("S5 miss: an answer that is too large (row 5.22)", () => {
 		const env = make();
 		env.resolver.answer(NAME, TYPE.A, many());
 		const first = await ask(env);
-		expect(env.cache.fresh(keyOf(), false)).toBe(first.entry);
+		expect(env.cache.fresh(keyOf(), { touch: false })).toBe(first.entry);
 		const bodies = new Set();
 		for (let i = 0; i < 10; i++) {
 			const result = await ask(env);
@@ -578,7 +588,7 @@ describe("S5 miss: the deadlines (rows 5.16, 7.14 in part)", () => {
 		expect(results[0].status).toBe("failed");
 		expect(results[1]).toMatchObject({ status: "failed", error: { code: 22 } });
 		expect(env.resolver.calls[0].signal.aborted).toBe(true);
-		expect(env.miss.size()).toEqual({ calls: 0, isolated: 0, waiting: 0, addresses: 0 });
+		expect(env.miss.size()).toEqual(ZERO);
 		expect(env.clock.pending()).toBe(0);
 	});
 
@@ -661,7 +671,7 @@ describe("S5 miss: isolated calls (rows 5.18, 5.20)", () => {
 		expect(result.status).toBe("ok");
 		expect(result.entry.answer.answers).toHaveLength(1);
 		expect(env.cache.size().entries).toBe(0);
-		expect(env.cache.fresh(keyOf(), false)).toBeNull();
+		expect(env.cache.fresh(keyOf(), { touch: false })).toBeNull();
 		expect((await ask(env)).status).toBe("ok");
 		expect(env.resolver.calls).toHaveLength(3);
 	});
@@ -737,7 +747,7 @@ describe("S5 miss: isolated calls (rows 5.18, 5.20)", () => {
 		fill(300, 700);
 		expect(env.cache.size().entries).toBeLessThan(before + 300);
 		expect(env.cache.lookup(keyOf(), { touch: false })).toBeNull();
-		expect(env.cache.fresh(cacheKey({ view: "lan", lan: true, route: undefined, dnssec: false, unchecked: false, type: TYPE.A, name: "f1.example.net." }), false)).toBeNull();
+		expect(env.cache.fresh(cacheKey({ view: "lan", lan: true, route: undefined, dnssec: false, unchecked: false, type: TYPE.A, name: "f1.example.net." }), { touch: false })).toBeNull();
 	});
 
 	it("5.20 inside the retry window a lookup still makes its own call and never gets the stale answer", async () => {
@@ -748,7 +758,7 @@ describe("S5 miss: isolated calls (rows 5.18, 5.20)", () => {
 		expect(entry.retry).toBeGreaterThan(env.clock.now());
 		expect(env.resolver.calls).toHaveLength(2);
 		env.resolver.fail(NAME, "read-only");
-		expect(await ask(env, { isolated: true })).toMatchObject({ status: "failed", code: "read-only", cached: { expired: true } });
+		expect(await ask(env, { isolated: true })).toMatchObject({ status: "failed", code: "read-only", cached: { age: 301, expired: 241 } });
 		expect(env.resolver.calls).toHaveLength(3);
 	});
 
@@ -843,7 +853,7 @@ describe("S5 miss: leaks", () => {
 		expect(env.miss.size().calls).toBe(1);
 		env.miss.close();
 		await two;
-		expect(env.miss.size()).toEqual({ calls: 0, isolated: 0, waiting: 0, addresses: 0 });
+		expect(env.miss.size()).toEqual(ZERO);
 		expect(env.clock.pending()).toBe(0);
 		expect(env.stats.pending.now).toBe(0);
 	});

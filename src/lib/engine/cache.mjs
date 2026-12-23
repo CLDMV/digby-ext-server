@@ -14,15 +14,35 @@
  */
 
 /**
- * @fileoverview The answer cache (CLDMV/digby#13, section 8): what the resolver returned, kept per question, with the
- * lifetimes of 8.1, stale copies for 8.3, the size of 8.4, and the encoded body made on first use. Time comes only from
+ * @fileoverview The answer cache (CLDMV/digby#13, section 8 and 21): what the resolver returned, kept per question, with the
+ * lifetimes of 8.1, stale copies for 8.3, the size of 21.4, and the encoded body made on first use. Time comes only from
  * the injected clock. The order of use is a ring through the entries, so a hit relinks two entries and leaves the Map alone.
+ *
+ * An entry may remember what `address` told its call (`asked`, with the zones index it was last checked against, `checked`).
+ * It is used only for a query whose own zones still say exactly the same: otherwise it does not exist for that query.
  */
 
-/** What an entry counts for before its records and its key: the objects around them. */
+import { fold, suffixes } from "./names.mjs";
+
+/** What an entry counts for before its records, its key and its body: the objects around them. */
 const ENTRY_BASE = 900;
-/** What each record of `answer` counts for. */
-const ENTRY_RECORD = 200;
+/** What a record counts for, with the plain numbers and the fields directly in it (section 21.4). */
+const RECORD_BASE = 160;
+/** What a string counts for, and the same for each of its characters. */
+const STRING_BASE = 40;
+const STRING_UNIT = 2;
+/** What a byte array counts for, and the same when it is longer than `BYTES_SMALL` octets (they live outside the heap then). */
+const BYTES_BASE = 256;
+const BYTES_LARGE = 384;
+const BYTES_SMALL = 64;
+/** What a list counts for, and an object, and the same for each item or field in them. */
+const LIST_BASE = 200;
+const OBJECT_BASE = 40;
+const SLOT = 16;
+/** The most one entry may count, before its body (section 21.4). */
+const ENTRY_LIMIT = 2_097_152;
+/** Nesting deeper than this is not a record the codec makes. */
+const DEPTH_LIMIT = 16;
 /** The most entries one `dump` page holds. */
 const DUMP_LIMIT = 500;
 const DUMP_DEFAULT = 100;
@@ -40,13 +60,81 @@ export function cacheKey({ view, lan, route, dnssec, unchecked, type, name }) {
 	return `${view}|${lan ? 1 : 0}|${route ?? ""}|${dnssec ? 1 : 0}|${unchecked ? 1 : 0}|${type}|${name}`;
 }
 
+const NO_CONTEXT = Object.freeze({});
+
 /**
- * Fold a name to lower case. Names from the codec are plain ASCII.
- * @param {string} name
- * @returns {string}
+ * What a result of `address(host, from)` says, as one string, or null for no help (section 3.3): the addresses sorted and
+ * joined, `route:` and the route's id, or an empty string for `{ addresses: [] }`.
+ * @param {{ addresses?: string[], route?: { id: string } } | null | undefined} result
+ * @returns {string | null}
  */
-function fold(name) {
-	return name.toLowerCase();
+function saidOf(result) {
+	if (result === null || result === undefined) return null;
+	if (result.route !== undefined && result.route !== null) return `route:${result.route.id}`;
+	return Array.isArray(result.addresses) ? [...result.addresses].sort().join(",") : "";
+}
+
+/** The error thrown for an answer that counts over the limit of one entry. */
+function tooBig() {
+	return Object.assign(new Error("answer is too large to keep"), { code: "too-big" });
+}
+
+/**
+ * Add what a value holds to the sum, besides its slot: a string, a byte array, a list or an object, all of them the way
+ * section 21.4 and clause 9 count. The walk stops with an error as soon as the sum passes the limit.
+ * @param {unknown} value
+ * @param {{ sum: number, limit: number }} state
+ * @param {number} depth
+ */
+function member(value, state, depth) {
+	if (typeof value === "string") state.sum += STRING_BASE + STRING_UNIT * value.length;
+	else if (value === null || typeof value !== "object") return;
+	else if (ArrayBuffer.isView(value)) state.sum += (value.byteLength > BYTES_SMALL ? BYTES_LARGE : BYTES_BASE) + value.byteLength;
+	else if (Array.isArray(value)) {
+		state.sum += LIST_BASE + SLOT * value.length;
+		if (state.sum > state.limit || depth > DEPTH_LIMIT) throw tooBig();
+		for (const item of value) member(item, state, depth + 1);
+	} else {
+		const keys = Object.keys(value);
+		state.sum += OBJECT_BASE + SLOT * keys.length;
+		if (state.sum > state.limit || depth > DEPTH_LIMIT) throw tooBig();
+		for (const key of keys) member(value[key], state, depth + 1);
+	}
+	if (state.sum > state.limit) throw tooBig();
+}
+
+/**
+ * Add what one record counts for. `data` itself is part of the fixed amount, and so are the plain numbers in it.
+ * @param {object} record
+ * @param {{ sum: number, limit: number }} state
+ */
+function weighRecord(record, state) {
+	state.sum += RECORD_BASE;
+	for (const key of Object.keys(record)) {
+		const value = record[key];
+		if (key === "data" && value !== null && typeof value === "object" && !Array.isArray(value) && !ArrayBuffer.isView(value)) {
+			for (const field of Object.keys(value)) member(value[field], state, 1);
+		} else member(value, state, 1);
+	}
+	if (state.sum > state.limit) throw tooBig();
+}
+
+/**
+ * What an entry counts for before its body (section 21.4): the objects around it, twice the key, every record of the answer
+ * and the `asked` list. Throws when that is over the limit of one entry.
+ * @param {string} key
+ * @param {object | null} answer
+ * @param {object[] | null} asked
+ * @returns {number}
+ */
+function weigh(key, answer, asked) {
+	const state = { sum: ENTRY_BASE + 2 * key.length, limit: ENTRY_LIMIT };
+	if (answer !== null) {
+		for (const record of answer.answers) weighRecord(record, state);
+		for (const record of answer.authorities) weighRecord(record, state);
+	}
+	if (asked !== null) member(asked, state, 0);
+	return state.sum;
 }
 
 /** The end of an empty ring: it points at itself both ways. */
@@ -136,9 +224,10 @@ function lifetimeOf(answer, info, policy) {
  * @param {object} options.policy - the validated policy; `cache.*` and `stale.*` are read
  * @param {{ body: Function }} options.reply - the reply makers; `body` encodes an answer and counts `oversize`
  * @param {Function} options.format - `wire.record.format`, used by `dump`
+ * @param {{ fault: number }} options.stats - the engine counters; `fault` is raised for an answer that can't be encoded
  * @returns {object}
  */
-export function createCache({ clock, policy, reply, format }) {
+export function createCache({ clock, policy, reply, format, stats }) {
 	let current = policy;
 	/** @type {Map<string, object>} */
 	const entries = new Map();
@@ -169,19 +258,39 @@ export function createCache({ clock, policy, reply, format }) {
 		trim();
 	}
 
-	/** An entry's weight (section 8.4). */
-	function weigh(entry) {
-		const { answer } = entry;
-		const records = answer === null ? 0 : answer.answers.length + answer.authorities.length;
-		return ENTRY_BASE + ENTRY_RECORD * records + 2 * entry.key.length + (entry.body === null ? 0 : entry.body.bytes.length);
+	/**
+	 * When an entry stops being usable at all, by the policy of now (section 21.6): its expiry, or the end of the stale window
+	 * for a good answer that may be stale.
+	 */
+	function end(entry) {
+		if (entry.failure !== null || entry.oversize || !current.stale.enabled) return entry.expires;
+		return entry.expires + current.stale.window * 1000;
 	}
 
-	/** Is this entry still worth keeping, at `now`: unexpired, or a good one inside its stale window? */
-	function alive(entry, now) {
-		return now < entry.stale;
+	/**
+	 * Does an entry that remembers what `address` told its call still hold for this query? One test when it asked nothing, or
+	 * when the query's zones are the ones it was checked against. Otherwise the query's own `address` is asked for each line,
+	 * and the entry is good only when every answer is the same. A good entry is remembered as checked, unless `write` is false.
+	 */
+	function holds(entry, context, write) {
+		if (entry.asked === null) return true;
+		const { zones, address } = context;
+		if (zones !== undefined && entry.checked === zones) return true;
+		if (typeof address !== "function") return false;
+		for (const line of entry.asked) {
+			let said;
+			try {
+				said = saidOf(address(line.host, line.from));
+			} catch {
+				return false;
+			}
+			if (said !== line.said) return false;
+		}
+		if (write && zones !== undefined) entry.checked = zones;
+		return true;
 	}
 
-	/** The encoded body of an entry (see `body`). */
+	/** The encoded body of an entry (see `body`). It never throws. */
 	function makeBody(entry) {
 		if (entry.body !== null) return entry.body;
 		const { answer, info } = entry;
@@ -193,17 +302,23 @@ export function createCache({ clock, policy, reply, format }) {
 			const soa = answer.authorities.find((record) => record.type === TYPE_SOA);
 			if (soa !== undefined) owner = soa.name;
 		}
-		let body = reply.body(question, {
-			rcode: answer.rcode,
-			aa: false,
-			ad: answer.authenticated === true,
-			answers: answer.answers,
-			authorities: answer.authorities,
-			additionals: [],
-			error: null,
-			limit: { kind, name: owner },
-			source: "cache"
-		});
+		let body = null;
+		let broken = false;
+		try {
+			body = reply.body(question, {
+				rcode: answer.rcode,
+				aa: false,
+				ad: answer.authenticated === true,
+				answers: answer.answers,
+				authorities: answer.authorities,
+				additionals: [],
+				error: null,
+				limit: { kind, name: owner },
+				source: "cache"
+			});
+		} catch {
+			broken = true;
+		}
 		if (body === null) {
 			body = reply.body(question, {
 				rcode: 2,
@@ -217,28 +332,35 @@ export function createCache({ clock, policy, reply, format }) {
 				source: "cache"
 			});
 			entry.oversize = true;
-			entry.stale = entry.expires;
+			if (broken) {
+				// section 21.7 point 4: an answer the codec can't encode is a fault, and is asked for again after cache.failure
+				stats.fault++;
+				entry.expires = Math.min(entry.expires, clock.now() + current.cache.failure * 1000);
+			}
 		}
 		entry.body = body;
 		if (entries.get(entry.key) === entry) {
 			total -= entry.size;
-			entry.size = weigh(entry);
+			entry.size = entry.base + body.bytes.length;
 			total += entry.size;
 			if (entry.size > current.cache.size) remove(entry);
 			else trim();
-		}
+		} else entry.size = entry.base + body.bytes.length;
 		return body;
 	}
 
-	function find(key, touch) {
+	function find(key, touch, context) {
 		if (closed) return null;
 		const entry = entries.get(key);
 		if (entry === undefined) return null;
 		const now = clock.now();
-		if (!alive(entry, now)) {
+		// a failure or a SERVFAIL body can't come back by a change of policy: let it go. A good answer may, so it stays.
+		if (now >= entry.expires && (entry.failure !== null || entry.oversize)) {
 			remove(entry);
 			return null;
 		}
+		if (now >= end(entry)) return null;
+		if (!holds(entry, context, touch)) return null;
 		if (touch) {
 			unlink(entry);
 			append(ring, entry);
@@ -246,8 +368,24 @@ export function createCache({ clock, policy, reply, format }) {
 		return entry;
 	}
 
-	function makeEntry(key, info, answer, now, ttl, failure) {
-		const stale = answer !== null && current.stale.enabled ? now + ttl * 1000 + current.stale.window * 1000 : now + ttl * 1000;
+	/** See `matcher` in the object below. */
+	function matcher({ name, view, below } = {}) {
+		const wanted = name === undefined ? null : fold(name);
+		return (info) => {
+			if (view !== undefined && info.view !== view) return false;
+			if (wanted === null) return true;
+			const own = fold(info.name);
+			if (own === wanted) return true;
+			if (below !== true) return false;
+			if (wanted === ".") return true;
+			for (const start of suffixes(own)) if (own.slice(start) === wanted) return true;
+			return false;
+		};
+	}
+
+	function makeEntry(key, info, answer, now, ttl, failure, extra) {
+		const asked = extra?.asked ?? null;
+		const base = weigh(key, answer, asked);
 		const entry = {
 			key,
 			info,
@@ -256,32 +394,34 @@ export function createCache({ clock, policy, reply, format }) {
 			last: null,
 			stored: now,
 			expires: now + ttl * 1000,
-			stale,
 			retry: 0,
 			body: null,
-			size: 0,
+			base,
+			size: base,
 			failure,
 			oversize: false,
+			asked,
+			checked: extra?.zones ?? null,
 			seq: ++seq,
 			before: null,
 			after: null
 		};
 		entry.last = entry.targets.length > 0 ? entry.targets[entry.targets.length - 1] : fold(info.name);
-		entry.size = weigh(entry);
 		return entry;
 	}
 
 	return {
 		/**
-		 * A good entry that has not expired, or null. Marks it as just used unless `touch` is false.
+		 * A good entry that has not expired and that holds for the query, or null. Marks it as just used unless `touch` is false.
 		 * @param {string} key
-		 * @param {boolean} [touch]
+		 * @param {{ zones?: object, address?: Function, touch?: boolean }} [query] - the query's own zones index and `address`
 		 * @returns {object | null}
 		 */
-		fresh(key, touch = true) {
+		fresh(key, { zones, address, touch = true } = NO_CONTEXT) {
 			if (closed) return null;
 			const entry = entries.get(key);
 			if (entry === undefined || entry.failure !== null || clock.now() >= entry.expires) return null;
+			if (!holds(entry, { zones, address }, touch)) return null;
 			if (touch) {
 				unlink(entry);
 				append(ring, entry);
@@ -290,28 +430,24 @@ export function createCache({ clock, policy, reply, format }) {
 		},
 
 		/**
-		 * What is kept under a key: `fresh`, a stored `failure` that has not expired, or `stale` (a good entry past its
-		 * lifetime and inside the window). A use (`touch` true) marks the entry as just used, and first makes the body of an
-		 * expired one, since an answer that is too large turns out there and is not kept as stale (section 7.3). A peek
-		 * (`touch` false) marks nothing, makes nothing and counts nothing.
+		 * What is kept under a key and holds for the query: `fresh`, a stored `failure` that has not expired, or `stale` (a good
+		 * entry past its lifetime and inside the window of the policy of now). An entry that doesn't hold for the query is
+		 * absent: not fresh, not stale, not as a failure, and not for its retry time. A use (`touch` true) marks the entry as just
+		 * used, remembers the zones it was checked against, and first makes the body of an expired one, since an answer that is
+		 * too large or can't be encoded turns out there and is not kept as stale (section 7.3). A peek (`touch` false) marks
+		 * nothing, writes nothing, makes nothing and counts nothing.
 		 * @param {string} key
-		 * @param {{ touch?: boolean }} [options]
+		 * @param {{ zones?: object, address?: Function, touch?: boolean }} [query]
 		 * @returns {{ state: "fresh" | "failure" | "stale", entry: object } | null}
 		 */
-		lookup(key, { touch = true } = {}) {
-			const entry = find(key, touch);
+		lookup(key, { zones, address, touch = true } = NO_CONTEXT) {
+			const entry = find(key, touch, { zones, address });
 			if (entry === null) return null;
 			if (clock.now() < entry.expires) return { state: entry.failure === null ? "fresh" : "failure", entry };
 			if (entry.failure !== null) return null;
 			if (touch && entry.body === null) {
-				try {
-					makeBody(entry);
-				} catch {
-					// An answer the codec can't encode can't be served stale either: drop it and let the caller ask again.
-					remove(entry);
-					return null;
-				}
-				if (clock.now() >= entry.stale) {
+				makeBody(entry);
+				if (clock.now() >= end(entry)) {
 					if (entries.get(entry.key) === entry) remove(entry);
 					return null;
 				}
@@ -320,18 +456,38 @@ export function createCache({ clock, policy, reply, format }) {
 		},
 
 		/**
+		 * Does an entry still hold for a query with these zones and this `address`? For the engine, after a wait, for the
+		 * parts of a chain it holds. A good entry is remembered as checked against the zones.
+		 * @param {object} entry
+		 * @param {{ zones?: object, address?: Function }} query
+		 * @returns {boolean}
+		 */
+		check(entry, { zones, address }) {
+			return holds(entry, { zones, address }, true);
+		},
+
+		/**
+		 * What `address(host, from)` said, as the string an entry's `asked` line keeps: null when it gave no help.
+		 * @param {object | null | undefined} result
+		 * @returns {string | null}
+		 */
+		said: saidOf,
+
+		/**
 		 * Keep a resolver answer under the lifetimes of 8.1. An answer with no lifetime is not kept, but its entry comes
-		 * back for the queries that waited for it. An older entry under the key goes either way.
+		 * back for the queries that waited for it. An older entry under the key goes either way, unless the answer counts over
+		 * the limit of one entry, when this throws and the older entry stays.
 		 * @param {string} key
 		 * @param {object} info - `{ name, type, class, view, lan, route, dnssec, unchecked }`
 		 * @param {object} answer - what the resolver returned
+		 * @param {{ asked?: object[] | null, zones?: object | null }} [call] - what `address` told the call, and the zones index it began with
 		 * @returns {object} the entry
 		 */
-		put(key, info, answer) {
+		put(key, info, answer, call) {
 			const now = clock.now();
 			// made first, so an answer that can't be kept leaves the older entry as it was
 			const ttl = lifetimeOf(answer, info, current);
-			const entry = makeEntry(key, info, answer, now, ttl ?? 0, null);
+			const entry = makeEntry(key, info, answer, now, ttl ?? 0, null, call);
 			const old = entries.get(key);
 			if (old !== undefined) remove(old);
 			if (ttl === null || ttl <= 0 || closed) return entry;
@@ -340,60 +496,69 @@ export function createCache({ clock, policy, reply, format }) {
 		},
 
 		/**
-		 * An entry for an answer that is not kept: what a `lookup` call gets, which stores nothing. It has the lifetime the
-		 * answer would have, and no place in the cache.
+		 * An entry for an answer that is not kept: what a `lookup` call gets, and what the queries of a call that lost its place
+		 * get. It has the lifetime the answer would have, and no place in the cache. Throws like `put` for an answer over the limit.
 		 * @param {object} info
 		 * @param {object} answer
+		 * @param {{ asked?: object[] | null, zones?: object | null }} [call]
 		 * @returns {object}
 		 */
-		transient(info, answer) {
-			return makeEntry("", info, answer, clock.now(), lifetimeOf(answer, info, current) ?? 0, null);
+		transient(info, answer, call) {
+			return makeEntry("", info, answer, clock.now(), lifetimeOf(answer, info, current) ?? 0, null, call);
 		},
 
 		/**
-		 * Record a failure for a key (section 8.1). An older good entry that can still be served stale is kept, and only
-		 * starts its `stale.retry` time; anything else is replaced by a failure entry for `cache.failure` seconds.
+		 * Record a failure for a key (section 8.1). An older good entry that can still be served stale and that holds for the
+		 * starter's zones is kept, and only starts its `stale.retry` time; anything else, an entry that doesn't hold included, is
+		 * replaced by a failure entry for `cache.failure` seconds, with no retry time.
 		 * @param {string} key
 		 * @param {object} info
 		 * @param {{ code: number } | null} error - the extended error to send again while the failure is remembered
+		 * @param {{ asked?: object[] | null, zones?: object | null, address?: Function }} [call] - the starter's own
 		 * @returns {object} the entry that now stands for the key
 		 */
-		fail(key, info, error) {
+		fail(key, info, error, call) {
 			const now = clock.now();
 			const old = entries.get(key);
-			if (old !== undefined && old.failure === null && alive(old, now)) {
+			if (old !== undefined && old.failure === null && now < end(old) && holds(old, { zones: call?.zones, address: call?.address }, true)) {
 				if (now >= old.expires) old.retry = now + current.stale.retry;
 				return old;
 			}
 			if (old !== undefined) remove(old);
-			const entry = makeEntry(key, info, null, now, current.cache.failure, { error });
+			const entry = makeEntry(key, info, null, now, current.cache.failure, { error }, call);
 			if (!closed) add(entry);
 			return entry;
 		},
 
 		/**
 		 * The encoded body of an entry, made on first use from its `answer` alone. An answer that is too large becomes a
-		 * SERVFAIL body, which stays until the entry expires and is not kept as stale (section 7.3).
+		 * SERVFAIL body, which stays until the entry expires and is not kept as stale (section 7.3); so does one that can't be
+		 * encoded, which is also a `fault` and expires after `cache.failure` seconds at the latest. It never throws.
 		 * @param {object} entry
 		 * @returns {object} the body
 		 */
 		body: makeBody,
 
 		/**
+		 * The test `flush` uses, as a function of an entry's `info`: nothing given matches everything, `below` matches the name
+		 * and everything under it, by labels (a dot after an odd number of backslashes doesn't end one). `miss.flush` uses the
+		 * same function for the calls that are running.
+		 * @param {{ name?: string, view?: string, below?: boolean }} [what]
+		 * @returns {(info: { name: string, view: string }) => boolean}
+		 */
+		matcher,
+
+		/**
 		 * Empty the cache, or take out what matches. Nothing given empties it; `below` takes everything under the name.
+		 * Call `miss.flush` with the same argument first.
 		 * @param {{ name?: string, view?: string, below?: boolean }} [what]
 		 * @returns {{ removed: number }}
 		 */
-		flush({ name, view, below } = {}) {
-			const wanted = name === undefined ? null : fold(name);
+		flush(what = {}) {
+			const matches = matcher(what);
 			let removed = 0;
 			for (const entry of [...entries.values()]) {
-				if (view !== undefined && entry.info.view !== view) continue;
-				if (wanted !== null) {
-					const own = fold(entry.info.name);
-					const match = own === wanted || (below === true && (wanted === "." || own.endsWith(`.${wanted}`)));
-					if (!match) continue;
-				}
+				if (!matches(entry.info)) continue;
 				remove(entry);
 				removed++;
 			}
@@ -412,7 +577,7 @@ export function createCache({ clock, policy, reply, format }) {
 			let last = after;
 			let next = null;
 			for (const entry of entries.values()) {
-				if (entry.seq <= after || now >= entry.stale) continue;
+				if (entry.seq <= after || now >= end(entry)) continue;
 				if (out.length === size) {
 					next = last;
 					break;
@@ -440,7 +605,7 @@ export function createCache({ clock, policy, reply, format }) {
 			return { entries: entries.size, size: total };
 		},
 
-		/** Replace the policy. A smaller cache evicts at once. */
+		/** Replace the policy. A smaller cache evicts at once; the stale settings apply to what is kept already. */
 		configure(next) {
 			current = next;
 			trim();
