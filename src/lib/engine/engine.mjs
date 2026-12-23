@@ -55,6 +55,18 @@ const OPTION_COOKIE = 10;
 const OPTION_KEEPALIVE = 11;
 const COOKIE_OCTETS = 24;
 const MAX_CLIENTS = 4096;
+
+/**
+ * The text of a parsed address, so one address has one text: dotted decimal for 4 octets, eight lowercase hex groups for 16.
+ * @param {Uint8Array} octets
+ * @returns {string}
+ */
+function textOf(octets) {
+	if (octets.length === 4) return octets.join(".");
+	const groups = [];
+	for (let i = 0; i < 16; i += 2) groups.push(((octets[i] << 8) | octets[i + 1]).toString(16));
+	return groups.join(":");
+}
 const MAX_RESTARTS = 3;
 /** The types and classes no question can be about: TKEY, TSIG's neighbours MAILB and MAILA (row 13). */
 const NOT_IMPLEMENTED = new Set([249, 250, 253, 254]);
@@ -339,6 +351,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 		if (verdict === "slip") {
 			stats.truncated.limited++;
 			const bytes = reply.error({ query: q.data, header: q.header, question: first, rcode: src.rcode, flags, tail: tailFor(q, null, 0), cookie: q.cookieOut, tc: true });
+			if (src.aa) bytes[2] |= 0x04;
 			deliver(q, bytes, src.rcode, src.source, false);
 			return;
 		}
@@ -401,7 +414,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 				key: cacheKey({ view: client.view, lan: client.isLan, route: pending.route?.id ?? null, dnssec: q.dnssec, unchecked: q.cdQuery, type: question.type, name: pending.question.name }),
 				question: pending.question,
 				route: pending.route,
-				client: { view: client.view, isLan: client.isLan, internal: client.internal === true, address: q.from.address },
+				client: { view: client.view, isLan: client.isLan, internal: client.internal === true, address: textOf(q.addr) },
 				strict: index.strict,
 				zones: index,
 				dnssec: options.dnssec,
@@ -441,15 +454,17 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 	 */
 	function route(q, g, attempt) {
 		const { message, edns } = q;
-		if (g.views === null || g.zones === null) return servfail(q, null, NOT_READY);
-		if (attempt > MAX_RESTARTS) return servfail(q, null, NOT_READY);
+		q.client = null;
+		if (g.views === null) return servfail(q, null, NOT_READY);
 		let client;
 		try {
 			client = classify(g, q.from.address, q.channel.listener);
 		} catch {
 			stats.fault++;
-			return servfail(q, null, null);
+			return servfail(q, null, g.zones === null ? NOT_READY : null);
 		}
+		q.client = client;
+		if (g.zones === null || attempt > MAX_RESTARTS) return servfail(q, client, NOT_READY);
 		if (edns !== null && edns.version > 0) return sendError(q, BADVERS, { client });
 		const last = message.additionals.length === 0 ? null : message.additionals[message.additionals.length - 1];
 		if (last !== null && last.type === TYPE_TSIG) return sendError(q, NOTAUTH, { client });
@@ -468,11 +483,11 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 				deliver(q, bytes, rcode, "none", verdict !== "slip");
 				return undefined;
 			}
-			return sendError(q, FORMERR, { tail: false, client });
+			return sendError(q, FORMERR, { client });
 		}
 		if (first.class !== CLASS_IN) return sendError(q, REFUSED, { client });
 		if (first.type === TYPE_AXFR || first.type === TYPE_IXFR) return sendError(q, REFUSED, { client });
-		if (first.type === TYPE_OPT) return sendError(q, FORMERR, { tail: false, client });
+		if (first.type === TYPE_OPT) return sendError(q, FORMERR, { client });
 		if (NOT_IMPLEMENTED.has(first.type)) return sendError(q, NOTIMP, { client });
 
 		const question = { name: fold(first.name), type: first.type, class: first.class };
@@ -548,7 +563,15 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 			const { data } = q;
 			if (!(data instanceof Uint8Array) || data.length < 12 || (data[2] & 0x80) !== 0) return;
 			const header = { id: (data[0] << 8) | data[1], opcode: (data[2] >>> 3) & 0xf, rd: (data[2] & 1) !== 0 };
-			deliver(q, reply.error({ query: data, header, question: null, rcode: SERVFAIL, flags: {} }), SERVFAIL, "none", true);
+			if (q.addr === null) return;
+			const verdict = limited(q, { kind: "error", name: ERROR_NAME }, q.client?.internal === true);
+			if (verdict === "drop") {
+				stats.dropped.limited++;
+				return;
+			}
+			const slip = verdict === "slip";
+			if (slip) stats.truncated.limited++;
+			deliver(q, reply.error({ query: data, header, question: null, rcode: SERVFAIL, flags: {}, tc: slip }), SERVFAIL, "none", !slip);
 		} catch {
 			// no reply can be made: the client asks again
 		}
