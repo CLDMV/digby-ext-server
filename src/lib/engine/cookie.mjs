@@ -15,7 +15,7 @@
 
 /**
  * @fileoverview DNS server cookies (CLDMV/digby#13, section 7.6): RFC 7873 with the RFC 9018 format. A server cookie is 16
- * octets: version 1, three zero octets, the time in seconds (big-endian), then SipHash-2-4 over the client cookie, those 8
+ * octets: version 1, three reserved octets (zero when made here; not enforced on check, RFC 9018 section 4.2), the time in seconds (big-endian), then SipHash-2-4 over the client cookie, those 8
  * octets and the client address. Nothing here raises a counter: `check` returns a verdict and the engine counts it.
  */
 
@@ -45,11 +45,11 @@ export function createCookies({ random, clock }) {
 		return key;
 	};
 
-	/** Replace the secret on the first use after it is 24 hours old. No timer. */
+	/** Replace the secret on the first use after it is 24 hours from its time, either way, so a clock that was off is no trap. No timer. */
 	const secrets = () => {
 		const now = Math.floor(clock.wall());
 		if (current === null) current = { key: newKey(), since: now };
-		else if (now - current.since >= SECRET_LIFE) {
+		else if (Math.abs(now - current.since) >= SECRET_LIFE) {
 			previous = { key: current.key, until: now + PREVIOUS_LIFE };
 			current = { key: newKey(), since: now };
 		}
@@ -57,7 +57,7 @@ export function createCookies({ random, clock }) {
 		return now;
 	};
 
-	/** The hash over client cookie, the 8 octets after the length-prefix, and the address. */
+	/** The hash over the client cookie, the first 8 octets of the server cookie as received, and the address. */
 	const hash = (key, client, head, address) => {
 		const input = new Uint8Array(16 + address.length);
 		input.set(client, 0);
@@ -71,7 +71,7 @@ export function createCookies({ random, clock }) {
 			if (!client || !server) return "none";
 			if (client.length !== 8) return "invalid";
 			const now = secrets();
-			if (server.length !== 16 || server[0] !== 1 || server[1] !== 0 || server[2] !== 0 || server[3] !== 0) return "invalid";
+			if (server.length !== 16 || server[0] !== 1) return "invalid";
 			const stamp = ((server[4] << 24) | (server[5] << 16) | (server[6] << 8) | server[7]) >>> 0;
 			// Serial arithmetic (RFC 1982) on 32 bits, so a clock that wraps past 2^32 still works.
 			const age = ((now >>> 0) - stamp) >>> 0;

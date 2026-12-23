@@ -65,17 +65,17 @@ describe("the bucket (rows 4.6 and 4.7)", () => {
 		expect(take()).not.toBe("pass");
 		clock.advance(1000);
 		// The bucket was at -1 and gains 5: room for 4 more, and the 5th is limited again.
-		expect(run(take, 5)).toEqual(["pass", "pass", "pass", "pass", "drop"]);
+		expect(run(take, 5)).toEqual(["pass", "pass", "pass", "pass", "slip"]);
 		clock.advance(60 * 1000);
 		expect(run(take, 6).filter((v) => v === "pass").length).toBe(5);
 	});
 
-	it("restarts the slip count after a pass", () => {
+	it("keeps the slip count across a pass", () => {
 		const { clock, take } = make({ window: 1 });
 		run(take, 5);
 		expect(take()).toBe("drop");
 		clock.advance(10 * 1000);
-		expect(run(take, 7)).toEqual(["pass", "pass", "pass", "pass", "pass", "drop", "slip"]);
+		expect(run(take, 7)).toEqual(["pass", "pass", "pass", "pass", "pass", "slip", "drop"]);
 	});
 });
 

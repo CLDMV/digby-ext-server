@@ -15,35 +15,35 @@
 
 /**
  * @fileoverview The policy object (CLDMV/digby#13, section 11.1): its defaults and `readPolicy`, which fills in what is
- * missing, checks every key and returns a frozen, complete object. Durations are milliseconds unless the key says seconds.
+ * missing, checks every key and returns a frozen, complete object. The unit of each duration is marked in the table.
  */
 
 import { parseRange } from "./address.mjs";
 
 const MIB = 1024 * 1024;
 
-/** One entry per leaf key: `[path, default, min, max]` for numbers, `[path, default]` for booleans. */
+/** One entry per leaf key: `[path, default, min, max]` for numbers, `[path, default]` for booleans. A comment marks a unit; no comment is a count. */
 const NUMBERS = [
-	["edns.size", 1232, 512, 4096],
+	["edns.size", 1232, 512, 4096], // octets
 	["rrl.rate", 20, 0, 10000],
-	["rrl.window", 15, 1, 3600],
+	["rrl.window", 15, 1, 3600], // seconds
 	["rrl.slip", 2, 0, 10],
-	["tcp.idle", 10000, 1000, 120000],
+	["tcp.idle", 10000, 1000, 120000], // milliseconds
 	["tcp.pipeline", 64, 1, 1000],
 	["tcp.limit.source", 50, 1, 10000],
 	["tcp.limit.total", 500, 1, 10000],
-	["cache.size", 64 * MIB, MIB, 1024 * MIB],
-	["cache.ttl.min", 0, 0, 3600],
-	["cache.ttl.max", 604800, 60, 604800],
-	["cache.negative.max", 10800, 0, 86400],
-	["cache.failure", 5, 1, 300],
-	["stale.window", 86400, 0, 259200],
-	["stale.wait", 1800, 0, 10000],
-	["stale.retry", 30000, 1000, 300000],
+	["cache.size", 64 * MIB, MIB, 1024 * MIB], // octets
+	["cache.ttl.min", 0, 0, 3600], // seconds
+	["cache.ttl.max", 604800, 60, 604800], // seconds
+	["cache.negative.max", 10800, 0, 86400], // seconds
+	["cache.failure", 5, 1, 300], // seconds
+	["stale.window", 86400, 0, 259200], // seconds
+	["stale.wait", 1800, 0, 10000], // milliseconds
+	["stale.retry", 30000, 1000, 300000], // milliseconds
 	["pending.total", 2000, 1, 20000],
 	["pending.client", 100, 1, 2000],
 	["pending.internal", 1000, 1, 20000],
-	["pending.deadline", 4000, 500, 10000]
+	["pending.deadline", 4000, 500, 10000] // milliseconds
 ];
 const BOOLEANS = [
 	["any.minimal", true],
@@ -155,6 +155,7 @@ export function readPolicy(value) {
 		if (have < min || have > max) throw bad(path, `must be from ${min} to ${max}`);
 		put(out, path, have);
 	}
+	if (out.cache.ttl.min > out.cache.ttl.max) throw bad("cache.ttl.min", `must not be above cache.ttl.max (${out.cache.ttl.max})`);
 	for (const [path] of BOOLEANS) {
 		const have = get(given, path);
 		if (have === undefined) continue;

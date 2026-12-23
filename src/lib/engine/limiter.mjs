@@ -16,7 +16,8 @@
 /**
  * @fileoverview Response rate limiting (CLDMV/digby#13, section 9.1). UDP only. A bucket is a client network, a result kind
  * and a name. It gains `rrl.rate` a second up to `rrl.rate`, loses 1 per reply, and can go down to `-(window * rate)`;
- * below zero is limited. Every `rrl.slip`-th limited reply is sent truncated, the rest are dropped.
+ * below zero is limited. Every `rrl.slip`-th limited reply is sent truncated, the rest are dropped. The count of limited
+ * replies goes on across a pass, as section 9.1 reads: it is the bucket's, not the burst's.
  */
 
 import { inRange, network, parseRange } from "./address.mjs";
@@ -33,8 +34,24 @@ const MAX_BUCKETS = 65536;
  * }}
  */
 export function createLimiter({ clock, policy }) {
-	/** Map keeps insertion order, so the first key is the least recently used bucket. */
+	/**
+	 * Buckets by key. The use order is a doubly linked list through the buckets, `ends` being both its head and its tail:
+	 * `ends.next` is the least recently used and `ends.prev` the most recent. Using a bucket moves it in the list and leaves
+	 * the map alone, since a map that has keys deleted and added on every call slows down as it fills.
+	 */
 	const buckets = new Map();
+	const ends = { prev: null, next: null };
+	ends.prev = ends.next = ends;
+	const unlink = (bucket) => {
+		bucket.prev.next = bucket.next;
+		bucket.next.prev = bucket.prev;
+	};
+	const append = (bucket) => {
+		bucket.prev = ends.prev;
+		bucket.next = ends;
+		ends.prev.next = bucket;
+		ends.prev = bucket;
+	};
 	let rate = 0;
 	let span = 0;
 	let slip = 0;
@@ -45,7 +62,10 @@ export function createLimiter({ clock, policy }) {
 		span = next.rrl.window;
 		slip = next.rrl.slip;
 		exempt = next.rrl.exempt.map(parseRange);
-		if (rate === 0) buckets.clear();
+		if (rate === 0) {
+			buckets.clear();
+			ends.prev = ends.next = ends;
+		}
 	};
 	configure(policy);
 
@@ -58,20 +78,22 @@ export function createLimiter({ clock, policy }) {
 			const key = `${network(address)}|${limit.kind}|${limit.name ?? ""}`;
 			let bucket = buckets.get(key);
 			if (bucket === undefined) {
-				bucket = { tokens: rate, at: now, limited: 0 };
-				if (buckets.size >= MAX_BUCKETS) buckets.delete(buckets.keys().next().value);
+				if (buckets.size >= MAX_BUCKETS) {
+					const oldest = ends.next;
+					unlink(oldest);
+					buckets.delete(oldest.key);
+				}
+				bucket = { key, tokens: rate, at: now, limited: 0, prev: null, next: null };
+				buckets.set(key, bucket);
 			} else {
-				buckets.delete(key);
+				unlink(bucket);
 				bucket.tokens = Math.min(rate, bucket.tokens + (Math.max(0, now - bucket.at) * rate) / 1000);
 				if (now > bucket.at) bucket.at = now;
 			}
-			buckets.set(key, bucket);
+			append(bucket);
 
 			bucket.tokens = Math.max(-span * rate, Math.min(rate, bucket.tokens) - 1);
-			if (bucket.tokens >= 0) {
-				bucket.limited = 0;
-				return "pass";
-			}
+			if (bucket.tokens >= 0) return "pass";
 			bucket.limited++;
 			return slip > 0 && bucket.limited % slip === 0 ? "slip" : "drop";
 		},
