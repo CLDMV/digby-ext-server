@@ -356,7 +356,7 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		const now = clock.now();
 		// a failure or a SERVFAIL body can't come back by a change of policy: let it go. A good answer may, so it stays.
 		if (now >= entry.expires && (entry.failure !== null || entry.oversize)) {
-			remove(entry);
+			if (touch) remove(entry);
 			return null;
 		}
 		if (now >= end(entry)) return null;

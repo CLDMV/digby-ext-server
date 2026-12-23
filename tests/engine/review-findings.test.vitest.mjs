@@ -46,7 +46,7 @@ describe("review findings", () => {
 		env.calls[0].done(good("10.0.10.60"));
 		await before;
 		env.clock.advance(61_000);
-		const after = ask(env, { ...outside, address: hidden, zones: later(env) });
+		const after = ask(env, { ...outside, address: hidden, zones: later(env), strict: 1 });
 		env.calls[1].fail("timeout");
 		expect((await after).status).toBe("failed");
 	});
@@ -54,8 +54,15 @@ describe("review findings", () => {
 		const env = make();
 		ask(env, { ...outside, address: inside });
 		look(env.calls[0]);
-		ask(env, { ...outside, address: hidden, zones: later(env) });
+		ask(env, { ...outside, address: hidden, zones: later(env), strict: 1 });
 		expect(env.calls).toHaveLength(2);
+	});
+	it("H2 running: with the same strict a query joins the call", async () => {
+		const env = make();
+		ask(env, { ...outside, address: inside });
+		ask(env, { ...outside, address: inside, from: "203.0.113.10" });
+		expect(env.calls).toHaveLength(1);
+		env.miss.close();
 	});
 	it("H2 restart: a query that starts again after its wait isn't given the old call's answer from the cache", async () => {
 		const env = make();
@@ -63,24 +70,26 @@ describe("review findings", () => {
 		look(env.calls[0]);
 		env.calls[0].done(good("10.0.10.60"));
 		await waited;
-		const again = ask(env, { ...outside, address: hidden, zones: later(env) });
+		const again = ask(env, { ...outside, address: hidden, zones: later(env), strict: 1 });
 		expect(env.calls).toHaveLength(2);
 		env.calls[1].fail("unreachable");
 		expect((await again).status).toBe("failed");
 	});
 
-	it("H3 the weight of a record follows what it holds: 60,000 empty TXT strings", () => {
+	it("H3 the weight of a record follows what it holds: 60,000 empty TXT strings are over the limit of one entry", async () => {
 		const env = make();
-		const info = { name: NAME, type: TYPE.TXT, class: CLASS.IN, view: "lan", lan: true, route: null, dnssec: false, unchecked: false };
 		const strings = Array.from({ length: 60_000 }, () => new Uint8Array(0));
-		const entry = env.cache.put("k", info, { ...good(), answers: [{ name: NAME, type: TYPE.TXT, class: CLASS.IN, ttl: 60, data: { strings } }] });
-		expect(entry.size).toBeGreaterThan(60_000 * 50);
+		const answer = { ...good(), answers: [{ name: NAME, type: TYPE.TXT, class: CLASS.IN, ttl: 60, data: { strings } }] };
+		const pending = ask(env, { ...outside, type: TYPE.TXT });
+		env.calls[0].done(answer);
+		expect((await pending).status).toBe("failed");
+		expect(env.stats.fault).toBe(1);
 	});
 
 	const unencodable = () => ({ ...good(), answers: [{ name: NAME, type: TYPE.TXT, class: CLASS.IN, ttl: 86400, data: { strings: [] } }] });
 	it("M1 fresh: an answer the codec can't encode gives a SERVFAIL body, not a throw for each query until its TTL ends", async () => {
 		const env = make();
-		const { entry } = await fill(env, unencodable());
+		const { entry } = await fill(env, unencodable(), { type: TYPE.TXT });
 		let body = null;
 		expect(() => (body = env.cache.body(entry))).not.toThrow();
 		expect(body.rcode).toBe(2);
@@ -88,12 +97,10 @@ describe("review findings", () => {
 	});
 	it("M1 fresh: and it is asked for again after cache.failure", async () => {
 		const env = make();
-		const { entry } = await fill(env, unencodable());
-		try {
-			env.cache.body(entry);
-		} catch {}
+		const { entry } = await fill(env, unencodable(), { type: TYPE.TXT });
+		env.cache.body(entry);
 		env.clock.advance(5_000);
-		ask(env);
+		ask(env, { type: TYPE.TXT });
 		expect(env.calls).toHaveLength(2);
 	});
 

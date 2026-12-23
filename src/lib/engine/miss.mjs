@@ -425,6 +425,8 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 		} else if (isolatedCalls.size + joiners >= ISOLATED_LIMIT) {
 			return Promise.resolve({ status: "busy" });
 		}
+		// only whether there was a copy is kept: the waiting query holds no copy itself (section 21.6)
+		const hadOld = old !== null && !isolated;
 		return new Promise((done) => {
 			const waiter = {
 				resolve: done,
@@ -456,7 +458,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 			// the query began sets the timer; what is sent is looked up in the cache when it fires (section 21.6)
 			let wait = deadline - now;
 			let early = false;
-			if (old !== null && !isolated && current.stale.wait < wait) {
+			if (hadOld && current.stale.wait < wait) {
 				wait = current.stale.wait;
 				early = true;
 			}

@@ -40,10 +40,20 @@ describe("S5 the asked list (rows 5.24, 5.40 on clause 1, 5.42, 5.43)", () => {
 		const env = make();
 		await learnt(env);
 		const same = { ...outside, address: inside, zones: {} };
-		expect(addressOf(await ask(env, same))).toBe("10.0.10.60");
+		let asked = 0;
+		const counted = (host, from) => {
+			asked++;
+			return inside(host, from);
+		};
+		const first = { ...same, address: counted };
+		expect(addressOf(await ask(env, first))).toBe("10.0.10.60");
 		expect(env.calls).toHaveLength(1);
 		const entry = env.cache.lookup(keyOf(), { zones: same.zones, address: inside, touch: false }).entry;
-		expect(entry.checked).toBe(env.zones);
+		expect(entry.checked).toBe(same.zones);
+		// the second hit under the same zones index doesn't ask address again
+		const before = asked;
+		await ask(env, first);
+		expect(asked).toBe(before);
 	});
 
 	it("5.24 one line that differs and the entry doesn't exist for that query: no hit, no stale copy, no failure, no retry time", async () => {
@@ -205,6 +215,10 @@ describe("S5 open calls and lookups (rows 5.29, 5.41)", () => {
 		expect(refused.status).toBe("failed");
 		expect(env.stats.pending.refused).toBe(1);
 		expect(env.calls).toHaveLength(2);
+		// a join of a running question is still allowed
+		ask(env, { ...outside, name: "a.example.net.", from: "203.0.113.4" });
+		expect(env.calls).toHaveLength(2);
+		expect(env.stats.pending.refused).toBe(1);
 		env.miss.close();
 	});
 
@@ -236,14 +250,14 @@ describe("S5 waiting queries hold no copy (clause 7, rows 5.31 to 5.38, 5.44)", 
 		const env = make();
 		await fill(env, good(), outside);
 		env.clock.advance(61_000);
-		const waiting = ask(env, outside);
+		const waiting = ask(env, { ...outside, deadline: env.clock.now() + 3_000 });
 		env.miss.flush({ name: NAME });
 		env.cache.flush({ name: NAME });
 		env.clock.advance(1_800);
 		const early = await Promise.race([waiting, Promise.resolve({ status: "waiting" })]);
 		expect(early.status).toBe("waiting");
-		env.clock.advance(2_200);
-		expect(await waiting).toMatchObject({ status: "failed", reason: "deadline" });
+		env.clock.advance(1_200);
+		expect(await waiting).toMatchObject({ status: "failed", reason: "deadline", error: { code: 22 } });
 	});
 
 	it("5.44 with nothing usable at stale.wait a second timer runs to the deadline, and settle clears both", async () => {
@@ -264,7 +278,7 @@ describe("S5 waiting queries hold no copy (clause 7, rows 5.31 to 5.38, 5.44)", 
 		const env = make();
 		const pending = ask(env, outside);
 		env.calls[0].fail("unreachable");
-		expect(await pending).toMatchObject({ status: "failed", error: null });
+		expect(await pending).toMatchObject({ status: "failed", error: { code: 23 } });
 	});
 
 	it("5.33 a flush while a call runs: the flushed call's waiters are not given the new copy of another call", async () => {
