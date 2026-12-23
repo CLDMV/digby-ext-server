@@ -399,14 +399,14 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 		const index = g.zones;
 		return misses
 			.fetch({
-				key: cacheKey({ view: client.view, lan: client.isLan, route: pending.route, dnssec: q.dnssec, unchecked: q.cdQuery, type: question.type, name: pending.question.name }),
+				key: cacheKey({ view: client.view, lan: client.isLan, route: pending.route?.id ?? null, dnssec: q.dnssec, unchecked: q.cdQuery, type: question.type, name: pending.question.name }),
 				question: pending.question,
 				route: pending.route,
 				client: { view: client.view, isLan: client.isLan, internal: client.internal === true, address: q.from.address },
 				strict: index.strict,
 				zones: index,
 				dnssec: options.dnssec,
-				deadline: clock.now() + current.pending.deadline,
+				deadline: q.deadline ?? (q.deadline = clock.now() + current.pending.deadline),
 				stop: (name) => stops(index, name, { lan: client.isLan, route: pending.route, type: question.type, stats }),
 				address: (host, from) => zoneAddress(index, client, host, from, stats),
 				isolated: false
@@ -570,7 +570,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 		channels.add(channel);
 		return function receive(data, from, to) {
 			if (closed) return undefined;
-			const q = { channel, data, from, to, sent: false, addr: null, header: null, message: null, edns: null, dnssec: false, adQuery: false, cdQuery: false, keepalive: false, verdict: "none", cookieOut: null };
+			const q = { channel, data, from, to, sent: false, addr: null, header: null, message: null, edns: null, dnssec: false, adQuery: false, cdQuery: false, keepalive: false, verdict: "none", cookieOut: null, deadline: null };
 			try {
 				const out = handle(q);
 				if (out === undefined) return undefined;
@@ -601,6 +601,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 		 */
 		configure(next) {
 			const read = readPolicy(next ?? {});
+			if (read.cookie.enabled !== current.cookie.enabled) cookies.reset();
 			limiter.configure(read);
 			cache.configure(read);
 			misses.configure(read);
