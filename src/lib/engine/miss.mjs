@@ -20,6 +20,7 @@
  */
 
 const TYPE_CNAME = 5;
+const TYPE_SOA = 6;
 /** Lookups that may ask servers at once (section 8.2). */
 const ISOLATED_LIMIT = 20;
 
@@ -56,7 +57,11 @@ function failed(error, reason, more = {}) {
 	return { status: "failed", error, reason, code: more.code ?? null, message: more.message ?? null, cached: more.cached ?? null };
 }
 
-/** @param {string} name */
+/**
+ * Fold a name to lower case. Names from the codec are plain ASCII.
+ * @param {string} name
+ * @returns {string}
+ */
 function fold(name) {
 	return name.toLowerCase();
 }
@@ -74,7 +79,8 @@ function wellFormed(answer) {
 	let last = null;
 	for (const list of [answers, authorities]) {
 		for (const record of list) {
-			if (record === null || typeof record !== "object" || !Number.isInteger(record.type) || typeof record.ttl !== "number") return false;
+			if (record === null || typeof record !== "object" || !Number.isInteger(record.type) || !Number.isFinite(record.ttl) || record.ttl < 0) return false;
+			if (record.type === TYPE_SOA && (record.data === null || typeof record.data !== "object" || !Number.isFinite(record.data.minimum))) return false;
 			if (record.type === TYPE_CNAME) {
 				if (record.data === null || typeof record.data !== "object" || typeof record.data.target !== "string") return false;
 				if (list === answers) last = record.data.target;
@@ -165,7 +171,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 				entry = call.isolated ? cache.transient(call.info, outcome.answer) : cache.put(call.key, call.info, outcome.answer);
 			} catch {
 				// An answer that passed the shape check but can't be kept is a fault: the queries get a failure.
-				stats.fault++;
+				if (!call.isolated) stats.fault++;
 				outcome = { why: { code: null, error: null, message: null } };
 			}
 		}
@@ -181,7 +187,8 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 	function onAnswer(call, answer) {
 		if (call.done) return;
 		if (!wellFormed(answer)) {
-			stats.fault++;
+			// a lookup raises no counter (section 12.3)
+			if (!call.isolated) stats.fault++;
 			finish(call, { why: { code: null, error: null, message: null } });
 			return;
 		}

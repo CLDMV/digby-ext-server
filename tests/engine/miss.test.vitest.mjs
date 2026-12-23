@@ -431,6 +431,34 @@ describe("S5 miss: failures and faults (rows 5.12, 5.13)", () => {
 		});
 	}
 
+	const unusable = [
+		["a TTL that is not a number", { rcode: 0, answers: [a(NAME, "10.0.10.7", Number.NaN)], authorities: [] }],
+		["a negative TTL", { rcode: 0, answers: [a(NAME, "10.0.10.7", -1)], authorities: [] }],
+		["a SOA with no data", { rcode: 3, answers: [], authorities: [{ name: "example.net.", type: TYPE.SOA, class: CLASS.IN, ttl: 60 }] }],
+		["a SOA with no minimum", { rcode: 3, answers: [], authorities: [{ ...soaOf("example.net.", 60, 0), data: { serial: 1 } }] }]
+	];
+	for (const [what, answer] of unusable) {
+		it(`5.12 ${what} is a fault, and an older entry is kept for stale use`, async () => {
+			const env = make();
+			const entry = await withExpired(env);
+			env.resolver.answer(NAME, TYPE.A, answer);
+			expect(await ask(env)).toMatchObject({ status: "stale", reason: "failed", entry });
+			expect(env.stats.fault).toBe(1);
+			const found = env.cache.lookup(keyOf(), { touch: false });
+			expect(found.state).toBe("stale");
+			expect(found.entry).toBe(entry);
+		});
+	}
+
+	it("5.12 a lookup raises no counter: a malformed answer to an isolated call is no fault, and nothing is stored", async () => {
+		const env = make({ resolve: () => Promise.resolve(null) });
+		expect(await ask(env, { isolated: true })).toMatchObject({ status: "failed" });
+		expect(env.stats.fault).toBe(0);
+		expect(env.cache.size().entries).toBe(0);
+		expect(await ask(env)).toMatchObject({ status: "failed" });
+		expect(env.stats.fault).toBe(1);
+	});
+
 	it("5.12 a next that is the last CNAME's target, in another letter case, is well formed", async () => {
 		const answer = { rcode: 0, answers: [cname(NAME, "Host.Example.NET.")], authorities: [], authenticated: false, next: "host.example.net." };
 		const env = make({ resolve: () => Promise.resolve(answer) });
@@ -477,6 +505,54 @@ describe("S5 miss: failures and faults (rows 5.12, 5.13)", () => {
 		await waiting;
 		await settled();
 		expect(env.cache.size().entries).toBe(0);
+	});
+});
+
+describe("S5 miss: an answer that is too large (row 5.22)", () => {
+	const many = () => ({
+		rcode: 0,
+		answers: Array.from({ length: 5000 }, (_, i) => a(NAME, `10.${(i >> 8) & 255}.${i & 255}.1`, 60)),
+		authorities: [],
+		authenticated: false,
+		next: null
+	});
+
+	it("5.22 asked 10 times it is one call and one encode, and after its TTL with the resolver failing there is a new call and nothing stale", async () => {
+		const env = make();
+		env.resolver.answer(NAME, TYPE.A, many());
+		const first = await ask(env);
+		const bodies = new Set();
+		for (let i = 0; i < 10; i++) bodies.add(env.cache.body(env.cache.fresh(keyOf()) ?? first.entry));
+		expect(bodies.size).toBe(1);
+		expect([...bodies][0].rcode).toBe(2);
+		expect(env.stats.oversize).toBe(1);
+		expect(env.resolver.calls).toHaveLength(1);
+		env.clock.advance(60_000);
+		env.resolver.fail(NAME, "timeout");
+		expect(await ask(env)).toMatchObject({ status: "failed", error: { code: 22 } });
+		expect(env.resolver.calls).toHaveLength(2);
+	});
+
+	it("5.22 an answer that was never encoded before it expired is found too large when the copy is looked for, and is not served stale", async () => {
+		const env = make();
+		env.resolver.answer(NAME, TYPE.A, many());
+		await ask(env);
+		expect(env.stats.oversize).toBe(0);
+		env.clock.advance(60_000);
+		env.resolver.fail(NAME, "timeout");
+		expect(await ask(env)).toMatchObject({ status: "failed", error: { code: 22 } });
+		expect(env.stats.oversize).toBe(1);
+	});
+
+	it("5.22 a lookup makes no body, so it raises no counter", async () => {
+		const env = make();
+		env.resolver.answer(NAME, TYPE.A, many());
+		await ask(env);
+		env.clock.advance(60_000);
+		env.resolver.fail(NAME, "read-only");
+		const result = await ask(env, { isolated: true });
+		expect(result).toMatchObject({ status: "failed", code: "read-only" });
+		expect(env.stats.oversize).toBe(0);
 	});
 });
 

@@ -41,7 +41,7 @@ export function cacheKey({ view, lan, route, dnssec, unchecked, type, name }) {
 }
 
 /**
- * Fold a name to lower case (ASCII letters only).
+ * Fold a name to lower case. Names from the codec are plain ASCII.
  * @param {string} name
  * @returns {string}
  */
@@ -92,6 +92,19 @@ function lowest(records) {
 }
 
 /**
+ * Does an answer say that the name or the type does not exist (NXDOMAIN, or NODATA: no record of the type asked and
+ * nothing to follow)?
+ * @param {object} answer
+ * @param {{ type: number }} info
+ * @returns {boolean}
+ */
+function isNegative(answer, info) {
+	if (answer.rcode === 3) return true;
+	if (answer.rcode !== 0 || (answer.next ?? null) !== null) return false;
+	return info.type === TYPE_ANY ? answer.answers.length === 0 : !answer.answers.some((record) => record.type === info.type);
+}
+
+/**
  * How many seconds an answer may be kept (section 8.1), or null when it is not cached at all.
  * @param {object} answer
  * @param {{ type: number }} info
@@ -100,22 +113,20 @@ function lowest(records) {
  */
 function lifetimeOf(answer, info, policy) {
 	const { cache } = policy;
-	const records = [...answer.answers, ...answer.authorities];
-	const hasType = info.type === TYPE_ANY ? answer.answers.length > 0 : answer.answers.some((record) => record.type === info.type);
-	const negative = answer.rcode === 3 || (answer.rcode === 0 && (answer.next ?? null) === null && !hasType);
-	if (!negative) {
-		const low = lowest(records);
+	let ttl;
+	if (!isNegative(answer, info)) {
+		const low = lowest([...answer.answers, ...answer.authorities]);
 		if (low === null) return null;
-		return Math.max(cache.ttl.min, Math.min(low, cache.ttl.max));
+		ttl = Math.max(cache.ttl.min, Math.min(low, cache.ttl.max));
+	} else {
+		// RFC 2308 section 5: a negative answer without a SOA is not cached
+		const soa = answer.authorities.find((record) => record.type === TYPE_SOA);
+		if (soa === undefined) return null;
+		ttl = Math.min(soa.ttl, soa.data.minimum, cache.negative.max);
+		const cname = lowest(answer.answers.filter((record) => record.type === TYPE_CNAME));
+		if (cname !== null) ttl = Math.min(ttl, cname);
 	}
-	// RFC 2308 section 5: a negative answer without a SOA is not cached
-	const soa = answer.authorities.find((record) => record.type === TYPE_SOA);
-	if (soa === undefined) return null;
-	let ttl = Math.min(soa.ttl, soa.data.minimum);
-	ttl = Math.min(ttl, cache.negative.max);
-	const cname = lowest(answer.answers.filter((record) => record.type === TYPE_CNAME));
-	if (cname !== null) ttl = Math.min(ttl, cname);
-	return ttl;
+	return Number.isFinite(ttl) ? ttl : null;
 }
 
 /**
@@ -148,6 +159,8 @@ export function createCache({ clock, policy, reply, format }) {
 	}
 
 	function add(entry) {
+		// an entry larger than the whole cache is not kept, rather than pushing every other entry out first
+		if (entry.size > current.cache.size) return;
 		entries.set(entry.key, entry);
 		append(ring, entry);
 		total += entry.size;
@@ -164,6 +177,55 @@ export function createCache({ clock, policy, reply, format }) {
 	/** Is this entry still worth keeping, at `now`: unexpired, or a good one inside its stale window? */
 	function alive(entry, now) {
 		return now < entry.stale;
+	}
+
+	/** The encoded body of an entry (see `body`). */
+	function makeBody(entry) {
+		if (entry.body !== null) return entry.body;
+		const { answer, info } = entry;
+		const question = { name: info.name, type: info.type, class: info.class };
+		let kind = "answer";
+		let owner = info.name;
+		if (isNegative(answer, info)) {
+			kind = answer.rcode === 3 ? "nxdomain" : "nodata";
+			const soa = answer.authorities.find((record) => record.type === TYPE_SOA);
+			if (soa !== undefined) owner = soa.name;
+		}
+		let body = reply.body(question, {
+			rcode: answer.rcode,
+			aa: false,
+			ad: answer.authenticated === true,
+			answers: answer.answers,
+			authorities: answer.authorities,
+			additionals: [],
+			error: null,
+			limit: { kind, name: owner },
+			source: "cache"
+		});
+		if (body === null) {
+			body = reply.body(question, {
+				rcode: 2,
+				aa: false,
+				ad: false,
+				answers: [],
+				authorities: [],
+				additionals: [],
+				error: null,
+				limit: { kind: "error", name: info.name },
+				source: "cache"
+			});
+			entry.oversize = true;
+			entry.stale = entry.expires;
+		}
+		entry.body = body;
+		if (entries.get(entry.key) === entry) {
+			total -= entry.size;
+			entry.size = weigh(entry);
+			total += entry.size;
+			if (entry.size > current.cache.size) remove(entry);
+			else trim();
+		}
+		return body;
 	}
 
 	function find(key, touch) {
@@ -227,7 +289,9 @@ export function createCache({ clock, policy, reply, format }) {
 
 		/**
 		 * What is kept under a key: `fresh`, a stored `failure` that has not expired, or `stale` (a good entry past its
-		 * lifetime and inside the window). A stale answer is never kept for a SERVFAIL body of 7.3.
+		 * lifetime and inside the window). A use (`touch` true) marks the entry as just used, and first makes the body of an
+		 * expired one, since an answer that is too large turns out there and is not kept as stale (section 7.3). A peek
+		 * (`touch` false) marks nothing, makes nothing and counts nothing.
 		 * @param {string} key
 		 * @param {{ touch?: boolean }} [options]
 		 * @returns {{ state: "fresh" | "failure" | "stale", entry: object } | null}
@@ -236,7 +300,15 @@ export function createCache({ clock, policy, reply, format }) {
 			const entry = find(key, touch);
 			if (entry === null) return null;
 			if (clock.now() < entry.expires) return { state: entry.failure === null ? "fresh" : "failure", entry };
-			return entry.failure === null ? { state: "stale", entry } : null;
+			if (entry.failure !== null) return null;
+			if (touch && entry.body === null) {
+				makeBody(entry);
+				if (clock.now() >= entry.stale) {
+					if (entries.get(entry.key) === entry) remove(entry);
+					return null;
+				}
+			}
+			return { state: "stale", entry };
 		},
 
 		/**
@@ -249,10 +321,11 @@ export function createCache({ clock, policy, reply, format }) {
 		 */
 		put(key, info, answer) {
 			const now = clock.now();
-			const old = entries.get(key);
-			if (old !== undefined) remove(old);
+			// made first, so an answer that can't be kept leaves the older entry as it was
 			const ttl = lifetimeOf(answer, info, current);
 			const entry = makeEntry(key, info, answer, now, ttl ?? 0, null);
+			const old = entries.get(key);
+			if (old !== undefined) remove(old);
 			if (ttl === null || ttl === 0 || closed) return entry;
 			add(entry);
 			return entry;
@@ -296,53 +369,7 @@ export function createCache({ clock, policy, reply, format }) {
 		 * @param {object} entry
 		 * @returns {object} the body
 		 */
-		body(entry) {
-			if (entry.body !== null) return entry.body;
-			const { answer, info } = entry;
-			const question = { name: info.name, type: info.type, class: info.class };
-			const nameKey = info.name;
-			let kind = "answer";
-			let owner = nameKey;
-			if (answer.rcode === 3 || answer.answers.length === 0) {
-				kind = answer.rcode === 3 ? "nxdomain" : "nodata";
-				const soa = answer.authorities.find((record) => record.type === TYPE_SOA);
-				if (soa !== undefined) owner = soa.name;
-			}
-			let body = reply.body(question, {
-				rcode: answer.rcode,
-				aa: false,
-				ad: answer.authenticated === true,
-				answers: answer.answers,
-				authorities: answer.authorities,
-				additionals: [],
-				error: null,
-				limit: { kind, name: owner },
-				source: "cache"
-			});
-			if (body === null) {
-				body = reply.body(question, {
-					rcode: 2,
-					aa: false,
-					ad: false,
-					answers: [],
-					authorities: [],
-					additionals: [],
-					error: null,
-					limit: { kind: "error", name: nameKey },
-					source: "cache"
-				});
-				entry.oversize = true;
-				entry.stale = entry.expires;
-			}
-			entry.body = body;
-			if (entries.get(entry.key) === entry) {
-				total -= entry.size;
-				entry.size = weigh(entry);
-				total += entry.size;
-				trim();
-			}
-			return body;
-		},
+		body: makeBody,
 
 		/**
 		 * Empty the cache, or take out what matches. Nothing given empties it; `below` takes everything under the name.
@@ -371,13 +398,13 @@ export function createCache({ clock, policy, reply, format }) {
 		 * @returns {{ entries: object[], next: number | null }}
 		 */
 		dump({ after = 0, limit = DUMP_DEFAULT } = {}) {
-			const size = Math.min(Math.max(1, limit), DUMP_LIMIT);
+			const size = Number.isInteger(limit) ? Math.min(Math.max(1, limit), DUMP_LIMIT) : DUMP_DEFAULT;
 			const now = clock.now();
 			const out = [];
 			let last = after;
 			let next = null;
 			for (const entry of entries.values()) {
-				if (entry.seq <= after) continue;
+				if (entry.seq <= after || now >= entry.stale) continue;
 				if (out.length === size) {
 					next = last;
 					break;

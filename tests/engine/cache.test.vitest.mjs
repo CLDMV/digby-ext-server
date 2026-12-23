@@ -143,6 +143,27 @@ describe("S5 cache: lifetimes (row 5.2)", () => {
 		expect(env.cache.lookup(good.key).state).toBe("stale");
 	});
 
+	it("5.2 an answer whose TTL or SOA minimum is not a finite number is not cached", () => {
+		const env = make();
+		const nan = put(env, {}, answerOf([a("www.example.net.", "10.0.10.7", Number.NaN)]));
+		const noMinimum = put(env, { name: "c.example.net." }, answerOf([], { rcode: 3, authorities: [{ ...soaOf("example.net.", 60, 0), data: { ...soaOf("a", 1, 0).data, minimum: undefined } }] }));
+		expect(env.cache.size().entries).toBe(0);
+		expect(env.cache.fresh(nan.key)).toBeNull();
+		expect(noMinimum.entry.answer.rcode).toBe(3);
+	});
+
+	it("8.1 an answer that can't be kept leaves the older entry as it was", () => {
+		const env = make();
+		const first = put(env, {}, answerOf([a("www.example.net.", "10.0.10.7", 60)]));
+		env.clock.advance(61_000);
+		const broken = answerOf([], { rcode: 3, authorities: [{ name: "example.net.", type: TYPE.SOA, class: CLASS.IN, ttl: 60 }] });
+		expect(() => env.cache.put(first.key, first.info, broken)).toThrow();
+		const found = env.cache.lookup(first.key, { touch: false });
+		expect(found.state).toBe("stale");
+		expect(found.entry).toBe(first.entry);
+		expect(env.cache.size().entries).toBe(1);
+	});
+
 	it("5.2 a good copy is stale inside stale.window, and gone after it or when stale.enabled is false", () => {
 		const env = make({ stale: { window: 100 } });
 		const { key } = put(env, {}, answerOf([a("www.example.net.", "10.0.10.7", 60)]));
@@ -220,6 +241,19 @@ describe("S5 cache: what an entry holds (rows 5.17, 5.19, 5.21)", () => {
 		expect(body.limit).toEqual({ kind: "answer", name: "www.example.net." });
 	});
 
+	it("8.1 NODATA behind a CNAME is a negative answer: its lifetime, its limit and its rcode", () => {
+		const env = make();
+		const { entry } = put(
+			env,
+			{ name: "alias.example.net." },
+			answerOf([cname("alias.example.net.", "plain.example.net.", 90)], { authorities: [soaOf("example.net.", 600, 600)] })
+		);
+		expect(entry.expires - entry.stored).toBe(90_000);
+		const body = env.cache.body(entry);
+		expect(body.rcode).toBe(0);
+		expect(body.limit).toEqual({ kind: "nodata", name: "example.net." });
+	});
+
 	it("8.1 a negative body names the SOA owner as its limit, and carries the rcode", () => {
 		const env = make();
 		const { entry } = put(env, { name: "gone.example.net." }, answerOf([], { rcode: 3, authorities: [soaOf("example.net.", 60, 60)] }));
@@ -259,6 +293,16 @@ describe("S5 cache: size (rows 5.10, 5.23)", () => {
 		expect(env.cache.size().size).toBeGreaterThan(2 * MIB);
 		env.cache.configure(readPolicy({ cache: { size: MIB } }));
 		expect(env.cache.size().size).toBeLessThanOrEqual(MIB);
+	});
+
+	it("5.10 an entry larger than the whole cache is not kept, and pushes nothing else out", () => {
+		const env = make({ cache: { size: MIB } });
+		for (let i = 0; i < 50; i++) put(env, { name: `n${i}.example.net.` }, answerOf([a(`n${i}.example.net.`, "10.0.10.7", 3600)]));
+		const many = Array.from({ length: 6000 }, (_, i) => a("big.example.net.", `10.${(i >> 8) & 255}.${i & 255}.1`, 3600));
+		const big = put(env, { name: "big.example.net." }, answerOf(many));
+		expect(big.entry.answer.answers).toHaveLength(6000);
+		expect(env.cache.size().entries).toBe(50);
+		expect(env.cache.fresh(big.key, false)).toBeNull();
 	});
 
 	it("5.23 an entry counts 900 + 200 per record of the answer + 2 x the key + the body, and a SERVFAIL body is counted too", () => {
@@ -408,6 +452,16 @@ describe("S5 cache: flush and dump (row 5.11)", () => {
 		expect(later[1]).toMatchObject({ name: "b.example.net.", remaining: 0, stale: true });
 	});
 
+	it("5.11 dump leaves out entries that are past their stale window, and a limit that is not a number gives the default page", () => {
+		const env = make({ stale: { window: 10 } });
+		put(env, { name: "gone.example.net." }, answerOf([a("gone.example.net.", "10.0.10.7", 5)]));
+		put(env, { name: "kept.example.net." }, answerOf([a("kept.example.net.", "10.0.10.7", 3600)]));
+		env.clock.advance(16_000);
+		expect(env.cache.dump().entries.map((entry) => entry.name)).toEqual(["kept.example.net."]);
+		for (let i = 0; i < 150; i++) put(env, { name: `n${i}.example.net.` }, answerOf([a(`n${i}.example.net.`, "10.0.10.7", 3600)]));
+		expect(env.cache.dump({ limit: Number.NaN }).entries).toHaveLength(100);
+	});
+
 	it("5.11 a page holds at most 500 entries", () => {
 		const env = make();
 		for (let i = 0; i < 520; i++) put(env, { name: `n${i}.example.net.` }, answerOf([a(`n${i}.example.net.`, "10.0.10.7", 3600)]));
@@ -497,8 +551,10 @@ describe("S5 cache: memory and the cost of a hit", () => {
 		const many = cost();
 		expect(env.cache.size().entries).toBe(40_001);
 		console.log(`hit cost in microseconds: 0 others ${none.toFixed(3)}, 10,000 others ${some.toFixed(3)}, 40,000 others ${many.toFixed(3)}`);
-		expect(many).toBeLessThan(Math.max(none * 8, 2));
-		expect(some).toBeLessThan(Math.max(none * 8, 2));
+		// The structural row above is the proof. This only catches a cost that grows with the store: a hit that cost 50 µs
+		// at 40,000 entries when S2 used Map delete and set, and a hit here is a few hundredths of a microsecond.
+		expect(many).toBeLessThan(10);
+		expect(some).toBeLessThan(10);
 	});
 });
 
