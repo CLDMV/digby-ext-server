@@ -52,5 +52,12 @@ export default {
 	// server.snapshot.set. "server.snapshot.set" would open server.server.snapshot.set, a leaf that does not
 	// exist, and nothing refuses it at boot (rummage docs/extension-host.md:330 — "drive.scope" sits on the
 	// registrant whose leaf is project.drive.scope).
-	callers: { "snapshot.set": ["@cldmv/digby-ext-views"] }
+	// The compiled zones (CLDMV/digby#13, section 4.1): zones pushes them, and asks for and ends the holds of a privacy change. One leaf
+	// each, because `callers` grants per leaf.
+	callers: {
+		"snapshot.set": ["@cldmv/digby-ext-views"],
+		"snapshot.zones.set": ["@cldmv/digby-ext-zones"],
+		"snapshot.zones.hold": ["@cldmv/digby-ext-zones"],
+		"snapshot.zones.release": ["@cldmv/digby-ext-zones"]
+	}
 };

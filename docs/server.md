@@ -35,6 +35,40 @@ internal pointer it fills.
   no leaf publishes a getter, and the future query path reads `current(kind)` like the rest of the lib. The
   pointer is cleared at `activate`, so a fresh boot fails closed until views pushes a classifier.
 
+## The zones (CLDMV/digby#13)
+
+Three leaves, granted to `@cldmv/digby-ext-zones` alone (`callers` grants per leaf, and none of them is in `public`; every other caller is refused `PERMISSION_DENIED`). They are separate from `snapshot.set` so that views can't push zones and zones can't push a classifier.
+
+```js
+await self.server.snapshot.zones.set(Object.freeze({
+	version: 12,                                 // zones' own push counter
+	activation: "01JF…",                         // new for each activation of zones
+	zones: Object.freeze({ "example.com.": snapshot }),
+	failed: Object.freeze([]),                   // [{ zone, hidden }]: stored, enabled zones without a usable version
+	disabled: Object.freeze([]),                 // [{ zone, hidden }]: stored, disabled zones without a snapshot
+	older: Object.freeze([]),                    // [{ zone, since, code, message, lan }]: serving an older version
+	settled: Object.freeze([])                   // numbers of the holds that end with this push
+}));
+// → { ok: true, version: 12, zones: 1 }
+
+await self.server.snapshot.zones.hold({ zone: "lan.example.com.", activation: "01JF…", number: 7, everyone: false }); // → { ok: true }
+await self.server.snapshot.zones.release({ activation: "01JF…", number: 7 });                                          // → { ok: true }, also when it is gone already
+```
+
+- **`set`** validates the whole container and builds the index, and refuses with `BAD_SNAPSHOT` (field `snapshot`, the message naming the first problem) when a check fails. One bad zone refuses the whole push, and the previous index stays in use. A refused push ends no hold. A snapshot that passed once is not checked again: what was prepared for it is kept by the frozen snapshot object. Disabled zones are not served and are left out of the index's `zones` and `above`; their names are kept in `disabled`.
+- **`hold`** stops the server using a zone's old version for clients outside the LAN (`everyone: false`), or for every client (`everyone: true`), before a change that affects privacy is written. It puts a new index in place with the zone held and raises the index's `strict` number, so a query that was waiting for the resolver starts again. A hold that changes nothing only adds its number. A hold on a zone the server doesn't have marks nothing and is applied to the first index that has it. `number` is new for every attempt and never used again within an activation.
+- **`release`** ends a hold after a rollback. A release for a number the server doesn't know is remembered (the last 1,000, with their activation), because the undo of an action can arrive before its hold.
+- **A hold ends** when an accepted push names its number in `settled`, or when a push of a newer activation is accepted. A hold is identified by its activation and number together.
+
+| Refusal | When |
+|---|---|
+| `BAD_SNAPSHOT`, field `snapshot` | `set`: the container breaks a check |
+| `BAD_HOLD`, field `zone`, `activation`, `number` or `everyone` | `hold` or `release`: that argument is malformed, or the number is in use already |
+| `HOLD_ENDED`, field `number` | the release of this number came first |
+| `HOLD_ENDED`, field `activation` | a push has been accepted, and it came from another activation, so no later push would name this hold |
+
+The index and the holds live in `src/lib/engine/intake.mjs`, `src/lib/engine/holds.mjs` and `src/lib/holds.mjs`. Like the classifier pointer they are server-internal and cleared at `activate`; the `strict` counter is the one thing that is not.
+
 ## The sectional layout
 
 Both halves are slothlet trees mounted at `ext.<app>.server` — the node tree on the

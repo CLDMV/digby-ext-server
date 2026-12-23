@@ -28,6 +28,7 @@
 import { self } from "@cldmv/rummage/runtime";
 import { setupSettings } from "@cldmv/rummage/storage";
 import { settings as _settingsSchema } from "../../../sql/settings.mjs";
+import { clear as clearHolds } from "../../lib/holds.mjs";
 import { clearPointers } from "../../lib/state.mjs";
 // Uncomment when you have tables to query:
 // import { eq } from "@cldmv/rummage/storage";
@@ -37,6 +38,8 @@ export function activate(context) {
 	// A fresh boot starts with no snapshot: drop every pointer the last instance left (CLDMV/digby#63 §12.1 —
 	// the pointer is cleared at activate), so the query path fails closed until views pushes a classifier.
 	clearPointers();
+	// The holds, the remembered releases and the last accepted push belong to the instance that is gone too (the strict counter doesn't).
+	clearHolds();
 
 	// Wire this extension's settings declaration to its storage scope so the
 	// sibling leaves at src/api/server/settings/*.mjs can resolve what they
