@@ -413,7 +413,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 			.then((out) => {
 				// a privacy change came in while this waited: the query starts again under the zones of now (section 4.4)
 				const later = now();
-				if (later !== g && (later.zones === null || later.zones.strict > index.strict)) return route(q, later, attempt + 1);
+				if (later !== g && (later.zones === null || later.views === null || later.zones.strict !== index.strict)) return route(q, later, attempt + 1);
 				let made;
 				if (out?.status === "failed") {
 					if (pending.proof || pending.reply) made = resume(g, client, result, null, options);
