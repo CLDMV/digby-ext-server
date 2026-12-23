@@ -46,7 +46,7 @@ await self.server.snapshot.zones.set(Object.freeze({
 	zones: Object.freeze({ "example.com.": snapshot }),
 	failed: Object.freeze([]),                   // [{ zone, hidden }]: stored, enabled zones without a usable version
 	disabled: Object.freeze([]),                 // [{ zone, hidden }]: stored, disabled zones without a snapshot
-	older: Object.freeze([]),                    // [{ zone, since, code, message, lan }]: serving an older version
+	older: Object.freeze([]),                    // [{ zone, since, code, message, lan }]: serving an older version. lan: true = to LAN clients only, SERVFAIL for the rest
 	settled: Object.freeze([])                   // numbers of the holds that end with this push
 }));
 // → { ok: true, version: 12, zones: 1 }

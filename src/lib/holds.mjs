@@ -178,7 +178,7 @@ export function clear() {
 }
 
 /**
- * What is kept, for tests and for `status`.
+ * What is kept, for tests.
  * @returns {{ holds: object[], remembered: object[], pushed: string|null, strict: number }}
  */
 export function inspect() {

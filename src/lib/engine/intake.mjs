@@ -125,6 +125,7 @@ function prepare(key, snapshot) {
 		const to = snapshot.kind === "forward" ? snapshot.forward?.to : snapshot.stub?.primaries;
 		if (!Array.isArray(to)) refuse(`"${key}" has no ${snapshot.kind === "forward" ? "forward.to" : "stub.primaries"} list`);
 		if (snapshot.views !== "*" && !Array.isArray(snapshot.views)) refuse(`"${key}" has a views that is not "*" or an array`);
+		if (typeof snapshot.fingerprint !== "string" || snapshot.fingerprint === "") refuse(`"${key}" has no fingerprint`);
 		route = Object.freeze({ kind: snapshot.kind, id: `${key}#${snapshot.fingerprint}`, zone: key, to });
 	}
 	const prepared = Object.freeze({ key, snapshot, closed: null, held: null, hidden, soa, negative, route });
@@ -197,9 +198,10 @@ export function buildIndex(container) {
 	const index = { version: container.version, strict: 0, depth: 0, zones: new Map(), above: new Map(), disabled: { at: new Map(), above: new Map() }, count: { zones: 0, disabled: 0, failed: 0 } };
 	for (const key of Object.keys(zones)) {
 		const snapshot = zones[key];
-		const seen = isObject(snapshot) ? cache.get(snapshot) : undefined;
+		if (!isObject(snapshot)) refuse(`the snapshot of "${key}" is not a frozen object`);
+		const seen = cache.get(snapshot);
 		// Of an unchanged snapshot, only `zone` is read: the key must still equal it.
-		const zone = isObject(snapshot) ? snapshot.zone : undefined;
+		const zone = snapshot.zone;
 		if (typeof zone !== "string" || fold(zone) !== key) refuse(`the key "${key}" is not the folded name of its snapshot's zone`);
 		if (!isFolded(key)) refuse(`the key "${key}" is not a folded absolute name`);
 		let entry = seen;

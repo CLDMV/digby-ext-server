@@ -61,7 +61,7 @@ describe("buildIndex refuses a bad container with BAD_SNAPSHOT (rows 1.5, 1.12)"
 		"a key that isn't the folded zone": [/"other.com." is not the folded name/, () => withZones({ "other.com.": good })],
 		"a key with capitals": [/"Example.com." is not the folded name/, () => withZones({ "Example.com.": zone({ name: "Example.com." }) })],
 		"a key that isn't absolute": [/not a folded absolute name/, () => withZones({ "example.com": zone({ name: "example.com" }) })],
-		"a snapshot that isn't an object": [/is not the folded name/, () => withZones({ "example.com.": "example.com." })],
+		"a snapshot that isn't an object": [/not a frozen object/, () => withZones({ "example.com.": "example.com." })],
 		"a snapshot that isn't frozen": [/not a frozen object/, () => withZones({ "example.com.": { ...good } })],
 		"a kind that isn't known": [/the kind "alias"/, () => withZones({ "example.com.": f({ ...good, kind: "alias" }) })],
 		"a visibility.effective that isn't all or private": [/visibility\.effective/, () => withZones({ "example.com.": f({ ...good, visibility: f({ effective: "some" }) }) })],
@@ -75,6 +75,7 @@ describe("buildIndex refuses a bad container with BAD_SNAPSHOT (rows 1.5, 1.12)"
 		"an enabled primary whose soa ttl isn't an integer": [/soa ttl or minimum/, () => withZones({ "example.com.": f({ ...good, soa: f({ ...good.soa, ttl: undefined }) }) })],
 		"an enabled primary whose soa minimum isn't an integer": [/soa ttl or minimum/, () => withZones({ "example.com.": f({ ...good, soa: f({ ...good.soa, records: f([f({ ...good.soa.records[0], minimum: "300" })]) }) }) })],
 		"an enabled forward without forward.to": [/forward\.to/, () => withZones({ "example.net.": f({ ...fwd, forward: f({}) }) })],
+		"a forward without a fingerprint": [/no fingerprint/, () => withZones({ "example.net.": f({ ...fwd, fingerprint: "" }) })],
 		"an enabled stub without stub.primaries": [/stub\.primaries/, () => withZones({ "example.org.": f({ ...stub, stub: f({}) }) })],
 		"a forward with views that is neither * nor an array": [/views/, () => withZones({ "example.net.": f({ ...fwd, views: "lan" }) })],
 		"a stub with views that is neither * nor an array": [/views/, () => withZones({ "example.org.": f({ ...stub, views: undefined }) })],
@@ -326,7 +327,7 @@ describe("above (row 1.15)", () => {
 		expect(entries(index)).toMatchObject({ "home.example.com.": "lan", ".": "lan" });
 	});
 
-	it("is not changed by a hold or by older (a held zone keeps its place)", () => {
+	it("is not changed by older with lan: true (a held zone keeps its place)", () => {
 		const index = buildIndex(container({ zones: [zone({ name: "example.com." })], older: [{ zone: "example.com.", lan: true }] }));
 		expect(entries(index)).toEqual({ "example.com.": "all", "com.": "all", ".": "all" });
 	});
