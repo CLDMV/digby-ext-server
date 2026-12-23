@@ -953,7 +953,7 @@ row("6.11 a query that waits while a privacy change comes in starts again under 
 	return { rounds, rcode: last?.rcode ?? null, error: last?.opt ?? null, sent: t.sent.length, settled: waiting === undefined };
 }, { rounds: [[1, 0, 1, 0], [1, 0, 2, 0], [1, 0, 3, 0], [0, 1, null, null]], rcode: 2, error: [["error", 14]], sent: 1, settled: false });
 
-row("6.11 a snapshot that goes missing, or a strict counter that goes down, while a query waits: the query starts again and gets SERVFAIL 14, not the answer of the old zones", async () => {
+row("6.11 a snapshot that goes missing, or a strict counter that goes down, while a query waits: the query starts again, under the new zones, and never gets the answer of the old ones (SERVFAIL 14 when a snapshot is missing)", async () => {
 	const out = [];
 	for (const change of ["views gone", "zones gone", "strict lower"]) {
 		const held = gate();
@@ -966,10 +966,10 @@ row("6.11 a snapshot that goes missing, or a strict counter that goes down, whil
 		held.release({ status: "failed", error: { code: 22 }, reason: "x", code: null, message: null, cached: null });
 		await tick();
 		const last = t.sent.length === 0 ? null : seen(wire.decode(t.sent[0].bytes));
-		out.push([change, last?.rcode ?? null, last?.opt ?? null]);
+		out.push([change, last?.rcode ?? null, last?.opt ?? null, held.calls.length]);
 	}
 	return out;
-}, [["views gone", 2, [["error", 14]]], ["zones gone", 2, [["error", 14]]], ["strict lower", 2, [["error", 14]]]]);
+}, [["views gone", 2, [["error", 14]], 0], ["zones gone", 2, [["error", 14]], 0], ["strict lower", null, null, 1]]);
 
 row("5 spellings of one name that differ in case share one stored body, and each reply keeps its own spelling", async () => {
 	const env = await makeEnv({ policy: OPEN });

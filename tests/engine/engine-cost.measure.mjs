@@ -17,7 +17,7 @@
  * @fileoverview What a stored hit costs through the whole engine (CLDMV/digby#13, slice S6, design 10.2 and B1): 100,000 queries over
  * 1,000 names in 20 zones, each with EDNS and a client cookie, after one warm-up pass, and what one query costs on average and at the
  * 99th percentile. The proof script runs `node tests/engine/engine-cost.measure.mjs`; it is not a suite row, because timing doesn't
- * belong in the rows. It also checks that the hits really were hits: `answer()` ran 1,000 times and not once more.
+ * belong in the rows. It also checks that the hits really were hits: the store missed once for each of the 1,000 names and every other query was a hit.
  */
 
 import { bytesOf, cookie, edns, from, makeEnv } from "../helpers/engine-env.mjs";
