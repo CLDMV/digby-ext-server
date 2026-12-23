@@ -69,23 +69,30 @@ function draw(random) {
 	const lastTarget = links.length > 0 ? links[links.length - 1][1] : null;
 	const next = pick([null, null, lastTarget, end, pick(POOL)]);
 	shape.push(next);
-	const rcode = pick([0, 0, 3]);
+	const rcode = pick([0, 0, 3, 2]);
 	shape.push(rcode);
 	return { type, shape: JSON.stringify(shape), part: { rcode, answers, authorities: [], authenticated: false, next } };
 }
 
 /**
  * The reference: written apart from the source, by position. The CNAMEs listed, in their order, must be exactly the links one after
- * the other from the question's name; then `next`, or, with none, the records that are not CNAME, RRSIG or DNAME, must be at the end.
+ * the other from the question's name; then `next`, or, with none, the records that are not CNAME, RRSIG or DNAME, must be at the end
+ * (the question's name when there is no chain). A CNAME or ANY question has no `next` and every record at its name. An error rcode is a
+ * failure that raises no counter, whatever the records are.
  * @param {number} type
  * @param {object} part
  * @param {string | null} fault - a fault built into the reference, to show that the run finds a difference
- * @returns {boolean} whether the part is well formed
+ * @returns {"ok" | "refused" | "failure"} what the engine does with the part
  */
 function reference(type, part, fault) {
+	if (part.rcode !== 0 && part.rcode !== 3) return "failure";
+	return wellFormed(type, part, fault) ? "ok" : "refused";
+}
+
+function wellFormed(type, part, fault) {
 	const lower = (name) => name.toLowerCase();
 	const listed = part.answers.filter((record) => record.type === TYPE.CNAME);
-	if (type === TYPE.CNAME || type === TYPE.ANY) return part.next === null || (listed.length > 0 && lower(part.next) === lower(listed[listed.length - 1].data.target));
+	if (type === TYPE.CNAME || type === TYPE.ANY) return part.next === null && part.answers.every((record) => lower(record.name) === lower(NAME));
 	const route = [lower(NAME)];
 	for (const record of listed) route.push(lower(record.data.target));
 	for (let i = 0; i < listed.length; i++) {
@@ -96,29 +103,42 @@ function reference(type, part, fault) {
 	if (new Set(route).size !== route.length) return false;
 	const end = route[route.length - 1];
 	if (part.next !== null) return listed.length > 0 && lower(part.next) === end && part.answers.every((record) => [TYPE.CNAME, 46, 39].includes(record.type));
-	if (fault === "owner" || listed.length === 0) return true;
+	if (fault === "owner") return true;
 	return part.answers.every((record) => [TYPE.CNAME, 46, 39].includes(record.type) || lower(record.name) === end);
 }
 
 let memo = null;
 async function run() {
 	if (memo !== null) return memo;
-	const random = seeded(0xf1d20000);
+	const next = seeded(0xf1d20000);
+	// the generator must not repeat: every window of three draws in a row is different
+	let last = [0, 0];
+	let draws = 0;
+	const windows = new Set();
+	const random = () => {
+		const v = next();
+		draws++;
+		windows.add(`${last[0]}|${last[1]}|${v}`);
+		last = [last[1], v];
+		return v;
+	};
 	const cases = [];
 	const shapes = new Set();
 	let refused = 0;
+	let accepted = 0;
 	let faults = 0;
 	for (let i = 0; i < CASES; i++) {
 		const { type, shape, part } = draw(random);
 		shapes.add(shape);
 		const env = make();
 		const result = await fill(env, part, { type, lan: false, from: "203.0.113.9" });
-		const engine = result.status === "ok";
-		if (!engine) refused++;
+		const engine = result.status === "ok" ? "ok" : env.stats.fault > 0 ? "refused" : "failure";
+		if (engine === "refused") refused++;
+		if (engine === "ok") accepted++;
 		faults += env.stats.fault;
 		cases.push({ type, shape, part, engine });
 	}
-	return (memo = { cases, shapes: shapes.size, refused, faults });
+	return (memo = { cases, shapes: shapes.size, refused, accepted, faults, draws, windows: windows.size });
 }
 const differ = (data, fault) => data.cases.filter((one) => reference(one.type, one.part, fault) !== one.engine);
 
@@ -131,9 +151,11 @@ describe("S5 fix2 point 3: 6,000 random parts against a reference written apart"
 	it("fix2.3.8 the run draws many different shapes, and both refused and accepted parts are many", async () => {
 		const data = await run();
 		console.info(`RANDOM CASES ${data.shapes} different of ${CASES}, refused ${data.refused}`);
+		console.info(`RANDOM DRAWS ${data.draws}, different windows of three ${data.windows}`);
+		expect(data.windows).toBe(data.draws);
 		expect(data.shapes).toBeGreaterThan(500);
 		expect(data.refused).toBeGreaterThan(CASES * 0.1);
-		expect(CASES - data.refused).toBeGreaterThan(CASES * 0.1);
+		expect(data.accepted).toBeGreaterThan(CASES * 0.1);
 	});
 	it("fix2.3.9 fault 1: a reference that lets the order of the CNAMEs go is found out", async () => {
 		const found = differ(await run(), "order");
