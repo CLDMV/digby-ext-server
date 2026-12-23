@@ -59,12 +59,14 @@ function draw(random) {
 	}
 	shape.push(where);
 	if (random() < 0.25) {
-		answers.splice(Math.floor(random() * (answers.length + 1)), 0, other(pick(POOL), 46));
-		shape.push("rrsig");
+		const covered = random() < 0.5 ? 39 : 1;
+		answers.splice(Math.floor(random() * (answers.length + 1)), 0, { ...other(pick([...names, ...names, "example.net.", "net.", pick(POOL)]), 46), data: { typeCovered: covered } });
+		shape.push(`rrsig${covered}`);
 	}
-	if (random() < 0.1) {
-		answers.splice(0, 0, other("example.net.", 39));
-		shape.push("dname");
+	if (random() < 0.15) {
+		const owner = pick(["example.net.", "example.net.", "example.net.", "net.", ".", "example.org."]);
+		answers.splice(0, 0, other(owner, 39));
+		shape.push(`dname ${owner}`);
 	}
 	const lastTarget = links.length > 0 ? links[links.length - 1][1] : null;
 	const next = pick([null, null, lastTarget, end, pick(POOL)]);
@@ -89,10 +91,20 @@ function reference(type, part, fault) {
 	return wellFormed(type, part, fault) ? "ok" : "refused";
 }
 
+/** `name` is a strict descendant of `top` (the pool has no escapes, so a dot before `top` marks a label boundary). */
+const below = (name, top) => (top === "." ? name !== "." : name.endsWith(`.${top}`));
+
 function wellFormed(type, part, fault) {
 	const lower = (name) => name.toLowerCase();
 	const listed = part.answers.filter((record) => record.type === TYPE.CNAME);
-	if (type === TYPE.CNAME || type === TYPE.ANY) return part.next === null && part.answers.every((record) => lower(record.name) === lower(NAME));
+	if (type === TYPE.CNAME || type === TYPE.ANY) {
+		if (part.next !== null) return false;
+		const own = lower(NAME);
+		// a DNAME at a strict ancestor of the name asked, and an RRSIG over type DNAME at such an owner, with the CNAME at the name itself
+		const owners = part.answers.filter((record) => record.type === 39 && lower(record.name) !== own && below(own, lower(record.name))).map((record) => lower(record.name));
+		if (owners.length > 0 && !part.answers.some((record) => record.type === TYPE.CNAME && lower(record.name) === own)) return false;
+		return part.answers.every((record) => lower(record.name) === own || (owners.includes(lower(record.name)) && (record.type === 39 || (record.type === 46 && record.data.typeCovered === 39))));
+	}
 	const route = [lower(NAME)];
 	for (const record of listed) route.push(lower(record.data.target));
 	for (let i = 0; i < listed.length; i++) {
@@ -102,6 +114,10 @@ function wellFormed(type, part, fault) {
 	}
 	if (new Set(route).size !== route.length) return false;
 	const end = route[route.length - 1];
+	// a DNAME at a strict ancestor of a name of the chain (or at the end, for a DNAME question), and an RRSIG at a name of the chain or such a DNAME
+	const dnames = part.answers.filter((record) => record.type === 39).map((record) => lower(record.name));
+	if (!dnames.every((owner) => (type === 39 && owner === end) || route.some((name) => below(name, owner)))) return false;
+	if (!part.answers.every((record) => record.type !== 46 || route.includes(lower(record.name)) || dnames.includes(lower(record.name)))) return false;
 	if (part.next !== null) return listed.length > 0 && lower(part.next) === end && part.answers.every((record) => [TYPE.CNAME, 46, 39].includes(record.type));
 	if (fault === "owner") return true;
 	return part.answers.every((record) => [TYPE.CNAME, 46, 39].includes(record.type) || lower(record.name) === end);
@@ -126,6 +142,7 @@ async function run() {
 	const shapes = new Set();
 	let refused = 0;
 	let accepted = 0;
+	let dnames = 0;
 	let faults = 0;
 	for (let i = 0; i < CASES; i++) {
 		const { type, shape, part } = draw(random);
@@ -134,11 +151,14 @@ async function run() {
 		const result = await fill(env, part, { type, lan: false, from: "203.0.113.9" });
 		const engine = result.status === "ok" ? "ok" : env.stats.fault > 0 ? "refused" : "failure";
 		if (engine === "refused") refused++;
-		if (engine === "ok") accepted++;
+		if (engine === "ok") {
+			accepted++;
+			if (part.answers.some((record) => record.type === 39)) dnames++;
+		}
 		faults += env.stats.fault;
 		cases.push({ type, shape, part, engine });
 	}
-	return (memo = { cases, shapes: shapes.size, refused, accepted, faults, draws, windows: windows.size });
+	return (memo = { cases, shapes: shapes.size, refused, accepted, dnames, faults, draws, windows: windows.size });
 }
 const differ = (data, fault) => data.cases.filter((one) => reference(one.type, one.part, fault) !== one.engine);
 
@@ -151,11 +171,13 @@ describe("S5 fix2 point 3: 6,000 random parts against a reference written apart"
 	it("fix2.3.8 the run draws many different shapes, and both refused and accepted parts are many", async () => {
 		const data = await run();
 		console.info(`RANDOM CASES ${data.shapes} different of ${CASES}, refused ${data.refused}`);
+		console.info(`RANDOM DNAME accepted ${data.dnames} of ${data.accepted} accepted parts`);
 		console.info(`RANDOM DRAWS ${data.draws}, different windows of three ${data.windows}`);
 		expect(data.windows).toBe(data.draws);
 		expect(data.shapes).toBeGreaterThan(500);
 		expect(data.refused).toBeGreaterThan(CASES * 0.1);
 		expect(data.accepted).toBeGreaterThan(CASES * 0.1);
+		expect(data.dnames).toBeGreaterThan(20);
 	});
 	it("fix2.3.9 fault 1: a reference that lets the order of the CNAMEs go is found out", async () => {
 		const found = differ(await run(), "order");
