@@ -28,7 +28,7 @@ const COOKIE_OCTETS = 24;
 /**
  * The room a body leaves for the biggest tail (OPT record, extended error, keepalive, cookie), so that body and tail still
  * fit the 65,535 octets of a TCP reply. A body over the rest is counted `oversize` like one the codec refuses. The biggest
- * tail is 51 octets plus the extended error text, so 128 leaves room for a text of 77 characters.
+ * tail is 51 octets plus the extended error text, so 128 leaves room for a text of 77 octets.
  */
 const TAIL_ROOM = 128;
 

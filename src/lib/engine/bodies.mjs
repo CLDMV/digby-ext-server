@@ -14,9 +14,9 @@
  */
 
 /**
- * @fileoverview The store for encoded authoritative answers. Two kinds, `fixed` (names that exist in a zone) and
- * `volatile` (everything else), each with its own octet limit and its own oldest-use-first eviction, so a flood of invented
- * names can't push out real ones.
+ * @fileoverview The store for encoded authoritative answers. Two kinds, `fixed` (answers that hold a record of the type
+ * asked) and `volatile` (everything a client can ask for without end), each with its own octet limit and its own
+ * oldest-use-first eviction, so a flood of invented names can't push out real ones.
  */
 
 const DEFAULT_LIMIT = Object.freeze({ fixed: 33554432, volatile: 8388608 });

@@ -17,6 +17,8 @@
  * @fileoverview S2 rows 2.15 to 2.18: the store for encoded authoritative answers.
  */
 
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { createBodies, bodySize } from "../../src/lib/engine/bodies.mjs";
 import { createReply } from "../../src/lib/engine/reply.mjs";
@@ -221,5 +223,30 @@ describe("S2 bodies", () => {
 		bodies.set("k5", fakeBody(100), "fixed");
 		bodies.set("k6", fakeBody(100), "fixed");
 		expect(bodies.size().fixed.entries).toBe(3);
+	});
+
+	it("2.16 a volatile body that was used once still goes when newer ones fill the store", () => {
+		const bodies = createBodies({ stats: zeroStats(), limit: { fixed: MIB, volatile: 3 * bodySize(fakeBody(100), "vN") } });
+		bodies.set("v0", fakeBody(100), "volatile");
+		bodies.get("v0");
+		for (const key of ["v1", "v2", "v3"]) bodies.set(key, fakeBody(100), "volatile");
+		expect(bodies.get("v0")).toBeNull();
+		expect(bodies.size().volatile.entries).toBe(3);
+	});
+
+	it("2.18 drop lets the bodies go while the store itself is still held", async () => {
+		setFlagsFromString("--expose-gc");
+		const collect = runInNewContext("gc");
+		const bodies = createBodies({ stats: zeroStats() });
+		const held = (() => {
+			const body = fakeBody(9);
+			bodies.set("k", body, "fixed");
+			return new WeakRef(body);
+		})();
+		bodies.drop();
+		await new Promise((resolve) => setImmediate(resolve));
+		collect();
+		expect(held.deref()).toBeUndefined();
+		expect(bodies.size().entries).toBe(0);
 	});
 });
