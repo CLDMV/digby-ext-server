@@ -91,13 +91,13 @@ export function labels(name) {
 
 /**
  * The codec's own folded form: every label is one or more of a printable character that stands for itself (not a capital, a space or
- * one of `. \\ " ( ) ; @ $`), a `\` before one of those ten, or `\DDD` for 000 to 032 and 127 to 255, and ends in a dot.
+ * one of `. \ " ( ) ; @ $`), a `\` before one of those eight, or `\DDD` for 000 to 032 and 127 to 255, and ends in a dot.
  */
 const CANONICAL = /^(?:(?:[!#%&'*+,\-/0-9:<=>?[\]^_`a-z{|}~]|\\[.\\"();@$]|\\(?:0[0-2][0-9]|03[0-2]|12[7-9]|1[3-9][0-9]|2[0-4][0-9]|25[0-5]))+\.)+$/;
 
 /**
  * Whether `name` is exactly the form the codec decodes a name to, and so one the engine may key on: folded, absolute, no empty label,
- * and nothing written in a way the codec would write otherwise (`my home.` is not, `my\\032home.` is). The root counts.
+ * and nothing written in a way the codec would write otherwise (`my home.` is not, `my\032home.` is). The root counts.
  * @param {unknown} name
  * @returns {boolean}
  */
