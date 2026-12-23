@@ -478,7 +478,7 @@ function atHosted(ctx, result, step, found, name) {
 		default: {
 			// a CNAME: add it and start again at zone selection with the folded target (RFC 1034 section 4.3.2 step 3a)
 			addHosted(result, recordsOf(r.owner, TYPE_CNAME, r.rrset, r.wildcard === null));
-				result.limit = { kind: "answer", name: result.chain.name };
+			result.limit = { kind: "answer", name: result.chain.name };
 			return follow(result, fold(r.rrset.records[0].target));
 		}
 	}
