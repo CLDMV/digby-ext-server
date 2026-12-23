@@ -41,7 +41,7 @@ describe("rummage.manifest.mjs", () => {
 		// registrant whose leaf is project.drive.scope). "server.snapshot.set" would open server.server.snapshot.set,
 		// a leaf that does not exist, and nothing refuses it at boot. Nothing is public — the query path that will
 		// read the pointer is the server's own lib, never a published leaf.
-		expect(manifest.callers).toEqual({ "snapshot.set": ["@cldmv/digby-ext-views"] });
+		expect(manifest.callers).toEqual({ "snapshot.set": ["@cldmv/digby-ext-views"], "snapshot.zones.set": ["@cldmv/digby-ext-zones"], "snapshot.zones.hold": ["@cldmv/digby-ext-zones"], "snapshot.zones.release": ["@cldmv/digby-ext-zones"] });
 		expect(manifest.public).toBeUndefined();
 	});
 });

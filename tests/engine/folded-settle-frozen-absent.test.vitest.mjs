@@ -1,7 +1,7 @@
 /**
  *
  *	@Project: @cldmv/digby-ext-server
- *	@Filename: tests/engine/fix-round-1.test.vitest.mjs
+ *	@Filename: tests/engine/folded-settle-frozen-absent.test.vitest.mjs
  *	@Date: 2026-12-23T02:50:32-08:00 (1798023032)
  *	@Author: Nate Corcoran <CLDMV>
  *	@Email: <Shinrai@users.noreply.github.com>
@@ -14,7 +14,7 @@
  */
 
 /**
- * @fileoverview Fix round 1 of slice S1 (CLDMV/digby#13): the codec's own folded form (finding 2), `settle` changing what it keeps last
+ * @fileoverview Slice S1 fixes after review (CLDMV/digby#13): the codec's own folded form (finding 2), `settle` changing what it keeps last
  * (3), the deep frozen check (4), `older` in the index (5), the first hold on an absent name (6). Finding 7 removes code and has no row.
  */
 
@@ -49,7 +49,7 @@ const refusalOf = (call) => {
 
 describe("isFolded takes only the codec's folded form (finding 2)", () => {
 	it("refuses names the codec would write another way", () => {
-		for (const bad of ["my home.", "a$b.example.", "a\\-b.example.", "\\101x.example.", "\\999.example.", "a(b.", "a;b.", "a@b.", 'a"b.', "\\033.", "\\126.", "a\\", "a\\0.", "a b.example."]) {
+		for (const bad of ["my home.", "a$b.example.", "a\\-b.example.", "\\101x.example.", "\\999.example.", "\\256.example.", "a(b.", "a;b.", "a@b.", 'a"b.', "\\033.", "\\126.", "a\\", "a\\0.", "a b.example."]) {
 			expect(isFolded(bad), bad).toBe(false);
 		}
 	});
@@ -158,8 +158,10 @@ describe("the first hold on a name that isn't in the index (finding 6, row 1.19)
 		expect(first.strict).toBe(off.strict + 1);
 		expect(inspect().strict).toBe(first.strict);
 		expect(first.zones).toEqual(off.zones);
-		place(hold(2, { everyone: true }));
+		place(hold(2));
 		expect(current("zones")).toBe(first);
+		place(hold(3, { everyone: true }));
+		expect(current("zones").strict).toBe(first.strict + 1);
 		push({ zones: [zone({ name: "example.com." }), zone({ name: LAN, hidden: true })], version: 3 });
 		const now = current("zones");
 		expect(now.zones.get(LAN).held).toBe("all");
