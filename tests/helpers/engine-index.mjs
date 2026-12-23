@@ -25,6 +25,7 @@ import { container } from "./snapshots.mjs";
 /** A copy of a value in which every `digest` text is a `Uint8Array`, frozen all the way down except the typed arrays. */
 function thaw(value, key = "") {
 	if (key === "digest" && typeof value === "string") return Uint8Array.from(value.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16));
+	if (ArrayBuffer.isView(value)) return value;
 	if (Array.isArray(value)) return Object.freeze(value.map((item) => thaw(item)));
 	if (value !== null && typeof value === "object") return Object.freeze(Object.fromEntries(Object.entries(value).map(([name, inner]) => [name, thaw(inner, name)])));
 	return value;

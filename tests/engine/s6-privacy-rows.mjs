@@ -19,13 +19,14 @@
  * questions from two clients in two views (and from two in one view, one of them outside the LAN) through one engine with a warm
  * store of bodies, and holds each reply against the one a fresh engine gives. The second is a random run of that same comparison:
  * many clients in different views ask the same names, with the same flags and in a random order, and every reply must equal the one
- * from a fresh engine. The generator is mulberry32. The run prints how many different cases it made, and two faults built in front of
- * the engine (a store keyed without the view, a store keyed without inside or outside the LAN) show that it finds a difference when
+ * from a fresh engine. The generator is mulberry32. The run prints how many different cases it made, and three faults built in front of
+ * the engine (a store keyed without the view, a store keyed without inside or outside the LAN, a store keyed without the DO bit) show that it finds a difference when
  * there is one.
  */
 
 import { bytesOf, classifyBy, cookie, edns, GUEST, LAN, makeEnv, OFFICE, CORE, seen, wire } from "../helpers/engine-env.mjs";
-import { alias, host, hosted, indexOf, node, rr, T } from "../helpers/s3-zones.mjs";
+import { thawedIndexOf } from "../helpers/engine-index.mjs";
+import { alias, cut, host, hosted, node, rr, T } from "../helpers/s3-zones.mjs";
 import { seeded } from "../helpers/reply-fixtures.mjs";
 
 const OPEN = { rrl: { rate: 0 } };
@@ -47,6 +48,12 @@ export const CLIENTS = Object.freeze({
 });
 const ADDRESSES = Object.keys(CLIENTS);
 
+/** A cut with a DS record: the DS digest is hex text here and becomes octets in `thawedIndexOf`. */
+function signedCut() {
+	const base = cut("ns.sub.example.com.");
+	return { ...base, rrsets: { ...base.rrsets, 43: { ttl: 3600, records: [{ keyTag: 1, algorithm: 13, digestType: 2, digest: "0102" }] } } };
+}
+
 /** The zones: the same names answer differently by view, by inside or outside the LAN, and one zone is hidden from the outside. */
 function world({ failedHidden = false } = {}) {
 	const apex = hosted("example.com.", {}).variants.all.nodes["example.com."];
@@ -54,9 +61,10 @@ function world({ failedHidden = false } = {}) {
 		"www.example.com.": host("10.0.10.20"),
 		"pub.example.com.": host("203.0.113.5"),
 		"out.example.com.": alias("www.example.net."),
-		"mixed.example.com.": host("10.0.10.99", "203.0.113.99")
+		"mixed.example.com.": host("10.0.10.99", "203.0.113.99"),
+		"sub.example.com.": signedCut()
 	};
-	const stripped = { all: { nodes: { "example.com.": apex, "pub.example.com.": host("203.0.113.5"), "out.example.com.": alias("www.example.net."), "mixed.example.com.": host("203.0.113.99") } } };
+	const stripped = { all: { nodes: { "example.com.": apex, "pub.example.com.": host("203.0.113.5"), "out.example.com.": alias("www.example.net."), "mixed.example.com.": host("203.0.113.99"), "sub.example.com.": signedCut() } } };
 	const main = hosted("example.com.", nodes, {
 		variants: {
 			lan: { nodes: { "www.example.com.": host("10.0.10.21"), "lanonly.example.com.": host("10.0.10.22") } },
@@ -65,10 +73,10 @@ function world({ failedHidden = false } = {}) {
 		stripped
 	});
 	const secret = hosted("secret.example.com.", { "a.secret.example.com.": host("10.0.10.31"), "txt.secret.example.com.": node(rr(T.TXT, 300, { strings: [new Uint8Array(0)] })) }, { hidden: true });
-	return indexOf([main, secret], failedHidden ? { failed: [{ zone: "broken.example.com.", hidden: true }] } : {});
+	return thawedIndexOf([main, secret], failedHidden ? { failed: [{ zone: "broken.example.com.", hidden: true }] } : {});
 }
 
-export const NAMES = ["www.example.com.", "WwW.Example.COM.", "lanonly.example.com.", "pub.example.com.", "mixed.example.com.", "out.example.com.", "example.com.", "nope.example.com.", "a.nope.example.com.", "secret.example.com.", "a.secret.example.com.", "txt.secret.example.com.", "b.a.secret.example.com.", "broken.example.com.", "x.broken.example.com.", "example.org.", "example.net."];
+export const NAMES = ["www.example.com.", "WwW.Example.COM.", "lanonly.example.com.", "pub.example.com.", "mixed.example.com.", "out.example.com.", "example.com.", "nope.example.com.", "a.nope.example.com.", "secret.example.com.", "a.secret.example.com.", "txt.secret.example.com.", "b.a.secret.example.com.", "broken.example.com.", "x.broken.example.com.", "example.org.", "example.net.", "sub.example.com.", "www.sub.example.com."];
 export const TYPES = [1, 28, 16, 6, 2, 15, 255, 99];
 
 /** One query as a case the rows draw: who, what, and the flags. */
@@ -228,7 +236,8 @@ row("6.9 random: many clients in different views ask the same names through one 
 	const warmB = await compare((c) => askOnce(envB, c), casesB, { failedHidden: true });
 	const noView = await compare(faulty(await makeEnv({ index: world(), views: classifyBy(CLIENTS), policy: OPEN }), (c, who) => [who.isLan, who.recursion, c.name, c.type, c.rd, c.dnssec, c.size, c.transport].join("|")), cases);
 	const noLan = await compare(faulty(await makeEnv({ index: world(), views: classifyBy(CLIENTS), policy: OPEN }), (c, who) => [who.view, who.recursion, c.name, c.type, c.rd, c.dnssec, c.size, c.transport].join("|")), cases);
-	console.log(`6.9 random: ${draws} queries, ${different} different cases, ${views} kinds of client, ${new Set(cases.map((c) => c.name + c.type)).size} different questions, ${hits} answered from the store; faults found: no view ${noView.different}, no inside/outside ${noLan.different}`);
+	const noDnssec = await compare(faulty(await makeEnv({ index: world(), views: classifyBy(CLIENTS), policy: OPEN }), (c, who) => [who.view, who.isLan, who.recursion, c.name, c.type, c.rd, c.size, c.transport].join("|")), cases);
+	console.log(`6.9 random: ${draws} queries, ${different} different cases, ${views} kinds of client, ${new Set(cases.map((c) => c.name + c.type)).size} different questions, ${hits} answered from the store; faults found: no view ${noView.different}, no inside/outside ${noLan.different}, no DO ${noDnssec.different}`);
 	return {
 		generatorRepeats: seenDraws.size !== draws * 8,
 		manyCases: different >= 2500,
@@ -237,6 +246,7 @@ row("6.9 random: many clients in different views ask the same names through one 
 		warmDifferentFailedZone: warmB.different,
 		hitsUsed: hits > draws / 3,
 		faultNoView: noView.different > 0,
-		faultNoLan: noLan.different > 0
+		faultNoLan: noLan.different > 0,
+		faultNoDo: noDnssec.different > 0
 	};
-}, { generatorRepeats: false, manyCases: true, manyViews: 7, warmDifferent: 0, warmDifferentFailedZone: 0, hitsUsed: true, faultNoView: true, faultNoLan: true }, 600_000);
+}, { generatorRepeats: false, manyCases: true, manyViews: 7, warmDifferent: 0, warmDifferentFailedZone: 0, hitsUsed: true, faultNoView: true, faultNoLan: true, faultNoDo: true }, 600_000);
