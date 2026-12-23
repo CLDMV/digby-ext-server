@@ -1,0 +1,397 @@
+/**
+ *
+ *	@Project: @cldmv/digby-ext-server
+ *	@Filename: tests/engine/s8-session-rows.mjs
+ *	@Date: 2026-12-23T12:25:13-08:00 (1798057513)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-23T12:25:13-08:00 (1798057513)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview The rows of slice S8 (CLDMV/digby#13, design 7.7 and 13.2 rows 8.1 to 8.10, and the points of the build brief),
+ * written as data: each row has a title that starts with its design number, a `run` that does what the row says and gives what a
+ * client or a counter shows, and the value it must give. `s8-session.test.vitest.mjs` turns them into tests. The streams are
+ * `stream.Duplex` objects, the time is the fake clock's, and every wait is for an event.
+ */
+
+import { bytesOf, edns } from "../helpers/engine-env.mjs";
+import { readPolicy } from "../../src/lib/engine/policy.mjs";
+import { big, bigZones, fast, framed, held, joined, peer, sessionEnv, settle, slow, tick, until, withPrefix, wire } from "../helpers/session-env.mjs";
+
+const OPEN = { rrl: { rate: 0 } };
+
+export const rows = [];
+const row = (title, run, expect, timeout = 30_000) => rows.push({ title, run, expect, timeout });
+
+/** Whether every write is one whole message with its length in front. */
+const oneEach = (far) => far.written.every((chunk) => chunk.length === 2 + ((chunk[0] << 8) | chunk[1]));
+const many = (n, make) => joined(Array.from({ length: n }, (_, i) => withPrefix(make(i + 1))));
+
+/** Work off a held resolver one call at a time until nothing is left; gives the most calls that were open at once. */
+async function drain(h, s, until_) {
+	let peak = 0;
+	while (h.calls.length > 0 || !until_()) {
+		peak = Math.max(peak, h.calls.length);
+		if (!h.releaseOne()) {
+			await tick();
+			if (until_()) break;
+			continue;
+		}
+		await tick();
+	}
+	return peak;
+}
+
+// ---- 8.1 to 8.10 ----
+
+row("8.1 a query one octet at a time is answered; three in one chunk give three answers, each a write with its length", async () => {
+	const s = await sessionEnv({ policy: OPEN });
+	for (const octet of framed({ id: 1 })) {
+		s.far.send([octet]);
+		await tick();
+	}
+	await until(() => s.far.count() === 1);
+	const first = s.far.ids();
+	s.far.send(joined([framed({ id: 2 }), framed({ id: 3 }), framed({ id: 4 })]));
+	await until(() => s.far.count() === 4);
+	return { first, all: s.far.ids(), oneEach: oneEach(s.far), writes: s.far.state.writes };
+}, { first: [1], all: [1, 2, 3, 4], oneEach: true, writes: 4 });
+
+row("8.2 a slow question, then a fast one: the fast answer goes first", async () => {
+	const h = held();
+	const s = await sessionEnv({ policy: OPEN, misses: h.misses });
+	s.far.send(joined([framed({ id: 1, name: "slow.example.net." }), framed({ id: 2 })]));
+	await until(() => s.far.count() === 1);
+	const early = s.far.ids();
+	h.releaseAll();
+	await until(() => s.far.count() === 2);
+	return { early, all: s.far.ids() };
+}, { early: [2], all: [2, 1] });
+
+row("8.3 200 queries in one chunk, the resolver held: 64 reach the engine, one more for each answer released, all 200 answered", async () => {
+	const h = held();
+	const s = await sessionEnv({ policy: OPEN, misses: h.misses });
+	s.far.send(many(200, slow));
+	await until(() => h.calls.length === 64);
+	await settle();
+	const afterChunk = { calls: h.calls.length, queries: s.counters().queries.tcp, list: s.session.size().list };
+	h.releaseOne();
+	await until(() => s.counters().queries.tcp === 65);
+	const afterOne = { calls: h.calls.length, queries: s.counters().queries.tcp };
+	const peak = await drain(h, s, () => s.far.count() === 200);
+	const ids = new Set(s.far.ids());
+	return { afterChunk, afterOne, peak, replies: s.far.count(), different: ids.size, oneEach: oneEach(s.far), queries: s.counters().queries.tcp, size: s.session.size().unanswered };
+}, { afterChunk: { calls: 64, queries: 64, list: 136 }, afterOne: { calls: 64, queries: 65 }, peak: 64, replies: 200, different: 200, oneEach: true, queries: 200, size: 0 });
+
+row("8.4 200 queries for large answers in one chunk, a client that never reads: replies stop after the first write that returns false, and after drain they go on, none lost", async () => {
+	const s = await sessionEnv({ policy: OPEN, zones: bigZones(), peer: { hold: true } });
+	s.far.send(many(200, big));
+	await until(() => s.far.state.writes === 1);
+	await settle();
+	const stopped = { writes: s.far.state.writes, queries: s.counters().queries.tcp, replies: s.counters().replies.tcp };
+	for (let i = 0; i < 4000 && s.far.count() < 200; i++) {
+		s.far.release();
+		await tick();
+	}
+	s.far.release();
+	const ids = new Set(s.far.ids());
+	return { stopped, replies: s.far.count(), different: ids.size, dropped: s.counters().dropped.send, oneEach: oneEach(s.far), accepted: s.counters().replies.tcp };
+}, { stopped: { writes: 1, queries: 1, replies: 1 }, replies: 200, different: 200, dropped: 0, oneEach: true, accepted: 200 });
+
+row("8.5 the client ends with 100 queries in the list: all answered, then the stream is ended", async () => {
+	const h = held();
+	const s = await sessionEnv({ policy: OPEN, misses: h.misses });
+	s.far.send(many(100, slow));
+	await until(() => h.calls.length === 64);
+	s.far.end();
+	await settle();
+	const before = { ended: s.far.state.ended, calls: h.calls.length };
+	await drain(h, s, () => s.far.state.ended);
+	return { before, replies: s.far.count(), atEnd: s.far.state.atEnd, writes: s.far.state.writes, size: s.session.size() };
+}, { before: { ended: false, calls: 64 }, replies: 100, atEnd: 100, writes: 100, size: { unanswered: 0, list: 0, timers: 0, stream: false } });
+
+row("8.6 a destroyed stream, then late answers: send answers false, the list is dropped, nothing is started", async () => {
+	const h = held();
+	const s = await sessionEnv({ policy: OPEN, misses: h.misses });
+	s.far.send(many(200, slow));
+	await until(() => h.calls.length === 64);
+	s.far.stream.destroy();
+	await until(() => s.far.state.closed);
+	h.releaseAll();
+	await settle();
+	return { dropped: s.counters().dropped.send, queries: s.counters().queries.tcp, written: s.far.state.writes, calls: h.calls.length, size: s.session.size(), errors: s.far.state.errors };
+}, { dropped: 64, queries: 64, written: 0, calls: 0, size: { unanswered: 0, list: 0, timers: 0, stream: false }, errors: 0 });
+
+row("8.7 a partial message past tcp.idle: the stream is destroyed", async () => {
+	const s = await sessionEnv({ policy: OPEN });
+	s.far.send([0x00, 0x20, 0x12]);
+	await settle();
+	s.clock.advance(9999);
+	await settle();
+	const early = s.far.state.destroyed;
+	s.clock.advance(1);
+	await until(() => s.far.state.destroyed);
+	return { early, late: s.far.state.destroyed, timers: s.clock.pending() };
+}, { early: false, late: true, timers: 0 });
+
+row("8.7 a partial message while the session has paused reading is not destroyed; the timer goes on with the rest of its time once reading starts again", async () => {
+	const h = held();
+	const s = await sessionEnv({ policy: OPEN, misses: h.misses, peer: { hold: true } });
+	s.far.send(withPrefix(slow(1)));
+	await until(() => h.calls.length === 1);
+	s.far.send([0x00, 0x20, 0x12]);
+	await settle();
+	s.clock.advance(4000);
+	h.releaseAll();
+	await until(() => s.far.state.writes === 1);
+	// the write returned false: the session has paused reading, the partial message is waiting
+	s.clock.advance(60_000);
+	await settle();
+	const whilePaused = s.far.state.destroyed;
+	s.far.release();
+	await until(() => s.far.held() === 0);
+	await settle();
+	s.clock.advance(5999);
+	await settle();
+	const justBefore = s.far.state.destroyed;
+	s.clock.advance(1);
+	await until(() => s.far.state.destroyed);
+	return { whilePaused, justBefore, destroyed: s.far.state.destroyed };
+}, { whilePaused: false, justBefore: false, destroyed: true });
+
+row("8.7 octets that trickle in cannot keep the message alive: tcp.idle counts from its first octet", async () => {
+	const s = await sessionEnv({ policy: OPEN });
+	s.far.send([0x01, 0x00]);
+	let sent = 2;
+	let at = 0;
+	while (!s.far.state.destroyed && at < 30_000) {
+		s.clock.advance(1000);
+		at += 1000;
+		await settle(3);
+		if (!s.far.state.destroyed) {
+			s.far.send([0x00]);
+			sent++;
+		}
+	}
+	return { at, sent, destroyed: s.far.state.destroyed };
+}, { at: 10_000, sent: 12, destroyed: true });
+
+row("8.8 a keepalive option over TCP gets timeout 100 (10 s); over UDP the reply has no such option", async () => {
+	const s = await sessionEnv({ policy: OPEN });
+	const query = (id) => ({ id, edns: edns({ options: [{ code: 11, timeout: null }] }) });
+	s.far.send(framed(query(1)));
+	await until(() => s.far.count() === 1);
+	const tcp = s.far.replies()[0].edns.options.map((o) => [o.code, o.timeout ?? null]);
+	const reply = await s.env.udp().ask(wire.decode(bytesOf(query(2))), { address: "10.0.10.50", port: 40000 });
+	return { tcp, udp: reply.edns.options.map((o) => o.code) };
+}, { tcp: [[11, 100]], udp: [] });
+
+row("8.9 a 60,000-octet answer arrives whole, TC=0", async () => {
+	const s = await sessionEnv({ policy: OPEN, zones: bigZones() });
+	s.far.send(framed({ id: 9, name: "big.example.com.", edns: edns() }));
+	await until(() => s.far.count() === 1);
+	const r = s.far.replies()[0];
+	const octets = s.far.written[0].length - 2;
+	return { tc: r.flags.tc, answers: r.answers.length, large: octets > 59_000 && octets <= 65_535, oneWrite: s.far.state.writes === 1 };
+}, { tc: false, answers: 3750, large: true, oneWrite: true });
+
+row("8.10 1,680 stored answers in one chunk: at most 64 per turn, and another session's query is answered in between", async () => {
+	const order = [];
+	const a = await sessionEnv({ policy: OPEN, peer: { mark: () => order.push("A") } });
+	await a.env.udp().ask(wire.decode(bytesOf({ id: 1 })), { address: "10.0.10.50", port: 40000 });
+	const b = await sessionEnv({ env: a.env, last: 51, peer: { mark: () => order.push("B") } });
+	a.far.send(many(1680, fast));
+	await until(() => a.far.count() === 64);
+	await settle();
+	const first = a.far.count();
+	b.far.send(framed({ id: 9000 }));
+	await until(() => b.far.count() === 1);
+	const sinceA = a.far.count();
+	const turns = [first];
+	for (let i = 0; i < 100 && a.far.count() < 1680; i++) {
+		const before = a.far.count();
+		a.clock.advance(0);
+		await settle(2);
+		turns.push(a.far.count() - before);
+	}
+	return { first, bAt: order.indexOf("B"), sinceA, perTurn: Math.max(...turns), total: a.far.count(), turns: turns.filter((n) => n > 0).length, different: new Set(a.far.ids()).size };
+}, { first: 64, bAt: 64, sinceA: 64, perTurn: 64, total: 1680, turns: 27, different: 1680 });
+
+// ---- the points of the brief ----
+
+row("P1 the session reads from the stream only while its list is empty: octets sent while the list holds messages stay in the stream", async () => {
+	const h = held();
+	const s = await sessionEnv({ policy: OPEN, misses: h.misses });
+	s.far.send(many(100, slow));
+	await until(() => h.calls.length === 64);
+	await settle();
+	const second = many(10, (i) => slow(1000 + i));
+	s.far.send(second);
+	await settle();
+	const waiting = { list: s.session.size().list, stillInStream: s.far.stream.readableLength === second.length };
+	await drain(h, s, () => s.far.count() === 110);
+	return { waiting, replies: s.far.count(), different: new Set(s.far.ids()).size };
+}, { waiting: { list: 36, stillInStream: true }, replies: 110, different: 110 });
+
+const ends = [
+	["the client ends with a full list", async (s, h) => {
+		s.far.send(many(80, slow));
+		await until(() => h.calls.length === 64);
+		s.far.end();
+		await drain(h, s, () => s.far.state.ended);
+	}],
+	["the client ends in the middle of a message", async (s) => {
+		s.far.send(joined([framed({ id: 1 }), [0x00, 0x30, 0x01]]));
+		await until(() => s.far.count() === 1);
+		s.far.end();
+		await until(() => s.far.state.ended);
+	}],
+	["the client ends while the session has paused for a drain", async (s, h) => {
+		s.far.send(many(5, slow));
+		await until(() => h.calls.length === 5);
+		h.releaseAll();
+		await until(() => s.far.state.writes >= 1);
+		s.far.end();
+		for (let i = 0; i < 200 && !s.far.state.ended; i++) {
+			s.far.release();
+			await tick();
+		}
+	}, { hold: true }],
+	["the client ends before a late answer", async (s, h) => {
+		s.far.send(many(3, slow));
+		await until(() => h.calls.length === 3);
+		s.far.end();
+		await settle();
+		h.releaseAll();
+		await until(() => s.far.state.ended);
+	}],
+	["the stream is destroyed with a partial message", async (s) => {
+		s.far.send([0x00, 0x30, 0x01]);
+		await settle();
+		s.far.stream.destroy();
+		await until(() => s.far.state.closed);
+	}],
+	["the stream is destroyed with an error", async (s, h) => {
+		s.far.send(many(10, slow));
+		await until(() => h.calls.length === 10);
+		s.far.stream.destroy(new Error("reset"));
+		await until(() => s.far.state.closed);
+		h.releaseAll();
+		await settle();
+	}],
+	["the stream is destroyed while the turn timer is set", async (s) => {
+		s.far.send(many(100, fast));
+		await until(() => s.far.count() === 64);
+		s.far.stream.destroy();
+		await until(() => s.far.state.closed);
+		s.clock.advance(0);
+		await settle();
+	}]
+];
+for (const [title, act, peerOptions = {}] of ends) {
+	row(`P3 ${title}: no unhandled error, no timer left, no stream kept`, async () => {
+		const failures = [];
+		const onRejection = (reason) => failures.push(String(reason));
+		const onException = (error) => failures.push(String(error));
+		process.on("unhandledRejection", onRejection);
+		process.on("uncaughtException", onException);
+		try {
+			const h = held();
+			const s = await sessionEnv({ policy: OPEN, misses: h.misses, peer: peerOptions });
+			await act(s, h);
+			h.releaseAll();
+			await settle();
+			s.clock.advance(120_000);
+			await settle();
+			return { failures, timers: s.clock.pending(), size: s.session.size() };
+		} finally {
+			process.off("unhandledRejection", onRejection);
+			process.off("uncaughtException", onException);
+		}
+	}, { failures: [], timers: 0, size: { unanswered: 0, list: 0, timers: 0, stream: false } });
+}
+
+row("P6 bad framing: length 0, a message shorter than a header, the largest message, a length cut between two chunks: each reaches the engine, the connection goes on", async () => {
+	const s = await sessionEnv({ policy: OPEN });
+	const largest = new Uint8Array(65_535);
+	s.far.send(joined([[0, 0], [0, 5, 1, 2, 3, 4, 5], framed({ id: 1 })]));
+	await until(() => s.far.count() === 1);
+	const afterShort = { queries: s.counters().queries.tcp, malformed: s.counters().dropped.malformed };
+	s.far.send(joined([[0xff, 0xff], largest.subarray(0, 100)]));
+	await settle();
+	s.far.send(largest.subarray(100));
+	await until(() => s.counters().queries.tcp === 4);
+	s.far.send(framed({ id: 2 }).subarray(0, 1));
+	await settle();
+	s.far.send(framed({ id: 2 }).subarray(1));
+	await until(() => s.far.ids().includes(2));
+	return { afterShort, queries: s.counters().queries.tcp, answeredIds: s.far.ids().filter((id) => id === 1 || id === 2), destroyed: s.far.state.destroyed, size: s.session.size().list };
+}, { afterShort: { queries: 3, malformed: 2 }, queries: 5, answeredIds: [1, 2], destroyed: false, size: 0 });
+
+row("P7 a receive that throws, or rejects, gives its slot back and the connection goes on", async () => {
+	const out = [];
+	for (const mode of ["throw", "reject"]) {
+		const sent = [];
+		const engine = {
+			open: ({ send }) => (data) => {
+				const id = (data[0] << 8) | data[1];
+				if (id === 1) {
+					if (mode === "throw") throw new Error("bad");
+					return Promise.reject(new Error("bad"));
+				}
+				send(wire.encode({ id, flags: { qr: true, opcode: 0 }, rcode: 0, questions: [] }), null, null);
+				sent.push(id);
+				return undefined;
+			}
+		};
+		const s = await sessionEnv({ policy: { rrl: { rate: 0 }, tcp: { pipeline: 1 } }, fake: engine });
+		s.far.send(many(3, (i) => bytesOf({ id: i })));
+		await until(() => s.far.count() === 2);
+		out.push({ mode, ids: s.far.ids(), unanswered: s.session.size().unanswered, destroyed: s.far.state.destroyed });
+	}
+	return out;
+}, [{ mode: "throw", ids: [2, 3], unanswered: 0, destroyed: false }, { mode: "reject", ids: [2, 3], unanswered: 0, destroyed: false }]);
+
+row("P8 the policy is read when it is needed: a changed pipeline takes effect on a session that is running", async () => {
+	const h = held();
+	const s = await sessionEnv({ policy: { rrl: { rate: 0 }, tcp: { pipeline: 2 } }, misses: h.misses });
+	s.far.send(many(10, slow));
+	await until(() => h.calls.length === 2);
+	s.settings.current = readPolicy({ rrl: { rate: 0 }, tcp: { pipeline: 3 } });
+	h.releaseOne();
+	await until(() => h.calls.length === 3);
+	return { calls: h.calls.length };
+}, { calls: 3 });
+
+row("P8 a changed idle time: the partial message is destroyed after the new time", async () => {
+	const s = await sessionEnv({ policy: OPEN });
+	s.settings.current = readPolicy({ rrl: { rate: 0 }, tcp: { idle: 2000 } });
+	s.far.send([0x00, 0x30, 0x01]);
+	await settle();
+	s.clock.advance(1999);
+	await settle();
+	const early = s.far.state.destroyed;
+	s.clock.advance(1);
+	await until(() => s.far.state.destroyed);
+	return { early, late: s.far.state.destroyed };
+}, { early: false, late: true });
+
+row("P5 send answers false once the stream is destroyed, and true when write() returned false", async () => {
+	const sends = [];
+	let accept = null;
+	const engine = { open: ({ send }) => { accept = send; return () => undefined; } };
+	const s = await sessionEnv({ policy: OPEN, fake: engine, peer: { hold: true } });
+	const reply = wire.encode({ id: 5, flags: { qr: true, opcode: 0 }, rcode: 0, questions: [] });
+	sends.push(accept(reply, null, null));
+	sends.push(accept(reply, null, null));
+	s.far.stream.destroy();
+	await until(() => s.far.state.closed);
+	sends.push(accept(reply, null, null));
+	return { sends, writes: s.far.state.writes };
+}, { sends: [true, true, false], writes: 2 });
