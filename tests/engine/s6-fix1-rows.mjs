@@ -110,6 +110,19 @@ row("6.7 the reply after an unexpected throw goes through the limiter as an erro
 	unreadable: { sent: 0, thrown: false }
 });
 
+row("6.7 a source whose address cannot be read when the engine fails: no reply, the fault is counted, nothing is thrown", async () => {
+	const env = await makeEnv({ policy: OPEN });
+	const t = env.udp();
+	const source = { port: 5, get address() { throw new Error("no address"); } };
+	let thrown = false;
+	try {
+		await t.raw(bytesOf({ name: "www.example.com." }), source);
+	} catch {
+		thrown = true;
+	}
+	return { sent: t.sent.length, fault: env.counters().fault, thrown };
+}, { sent: 0, fault: 1, thrown: false });
+
 // ---- 7.3 and 9.1: a slip keeps AA ----
 
 row("6.8 the slip of a zone answer and of the zone's NXDOMAIN keeps AA, and the slip of a REFUSED has none", async () => {
