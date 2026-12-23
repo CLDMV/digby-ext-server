@@ -28,7 +28,7 @@ const MIB = 1024 * 1024;
  */
 const NUMBERS = [
 	["edns.size", 1232, 512, 4096], // octets
-	["rrl.rate", 20, 0, 10000],
+	["rrl.rate", 20, 0, 10000], // replies per second
 	["rrl.window", 15, 1, 3600], // seconds
 	["rrl.slip", 2, 0, 10],
 	["tcp.idle", 10000, 1000, 120000], // milliseconds
