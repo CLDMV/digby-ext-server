@@ -20,6 +20,8 @@
  * after `close()` or after a deadline.
  */
 
+import { suffixes } from "./names.mjs";
+
 const TYPE_CNAME = 5;
 const TYPE_SOA = 6;
 const TYPE_DNAME = 39;
@@ -73,6 +75,39 @@ function fold(name) {
 }
 
 /**
+ * Whether `name` is a strict descendant of `top`, by whole labels: `a\.example.net.` is not below `example.net.`, and every name but the
+ * root is below the root. Both are folded.
+ * @param {string} name
+ * @param {string} top
+ * @returns {boolean}
+ */
+function isBelow(name, top) {
+	if (top === ".") return name !== ".";
+	return suffixes(name).some((start) => start > 0 && name.slice(start) === top);
+}
+
+/**
+ * Whether the DNAMEs and RRSIGs of a part belong with the chain (F2): a DNAME only when its owner is a strict ancestor of a name of the
+ * chain, or, for a DNAME question, the end of the chain; an RRSIG only at a name of the chain or at the owner of such a DNAME. The
+ * target of a DNAME is never read.
+ * @param {object[]} answers
+ * @param {Set<string>} chain - the folded names of the chain, the question's first
+ * @param {string} end - the folded end of the chain
+ * @param {number} type - the question's type
+ * @returns {boolean}
+ */
+function signed(answers, chain, end, type) {
+	const above = new Set();
+	for (const record of answers) {
+		if (record.type !== TYPE_DNAME) continue;
+		const owner = fold(record.name);
+		if ((type === TYPE_DNAME && owner === end) || [...chain].some((name) => isBelow(name, owner))) above.add(owner);
+		else return false;
+	}
+	return answers.every((record) => record.type !== TYPE_RRSIG || chain.has(fold(record.name)) || above.has(fold(record.name)));
+}
+
+/**
  * Whether the CNAMEs of a part are ONE chain in order from the question's name (section 3.3, 21.7), for a question of any type but CNAME
  * and ANY. Each CNAME's owner is where the one before it ended, no name is visited twice, and `next` is where the chain ended. With
  * no `next`, the records that are not CNAME, RRSIG or DNAME belong to the end of the chain, which is the question's own name when
@@ -81,9 +116,10 @@ function fold(name) {
  * @param {object[]} answers
  * @param {string} name - the question's name
  * @param {unknown} next
+ * @param {number} type - the question's type
  * @returns {boolean}
  */
-function chained(answers, name, next) {
+function chained(answers, name, next, type) {
 	let current = fold(name);
 	const seen = new Set([current]);
 	let links = 0;
@@ -100,13 +136,13 @@ function chained(answers, name, next) {
 	if (next !== null && next !== undefined) {
 		if (typeof next !== "string" || links === 0 || fold(next) !== current) return false;
 		// a part that goes on holds only the chain and its signatures (section 3.3)
-		return answers.every((record) => record.type === TYPE_CNAME || record.type === TYPE_RRSIG || record.type === TYPE_DNAME);
+		return answers.every((record) => record.type === TYPE_CNAME || record.type === TYPE_RRSIG || record.type === TYPE_DNAME) && signed(answers, seen, current, type);
 	}
 	for (const record of answers) {
 		if (record.type === TYPE_CNAME || record.type === TYPE_RRSIG || record.type === TYPE_DNAME) continue;
 		if (fold(record.name) !== current) return false;
 	}
-	return true;
+	return signed(answers, seen, current, type);
 }
 
 /**
@@ -135,11 +171,26 @@ function wellFormed(answer, question) {
 	}
 	// an error reply is a failure whatever its records say, so a badly ordered chain in one is no fault
 	if (rcode !== 0 && rcode !== 3) return true;
-	if (question.type !== TYPE_CNAME && question.type !== TYPE_ANY) return chained(answers, question.name, next);
+	if (question.type !== TYPE_CNAME && question.type !== TYPE_ANY) return chained(answers, question.name, next, question.type);
 	// a CNAME or ANY question is about the records at the name itself: nothing is followed, so there is no next and nothing else is owned
 	if (next !== null && next !== undefined) return false;
+	// still nothing is followed, but the DNAME a made-up CNAME came from, and its RRSIG, are sent beside it (RFC 6672 section 3.2): a
+	// DNAME at a strict ancestor of the name asked, and an RRSIG over type DNAME at such an owner, with the CNAME at the name itself
 	const own = fold(question.name);
-	return answers.every((record) => typeof record.name === "string" && fold(record.name) === own);
+	const above = new Set();
+	let alias = false;
+	for (const record of answers) {
+		if (typeof record.name !== "string") return false;
+		const owner = fold(record.name);
+		if (owner === own) alias ||= record.type === TYPE_CNAME;
+		else if (record.type === TYPE_DNAME && isBelow(own, owner)) above.add(owner);
+	}
+	if (above.size > 0 && !alias) return false;
+	return answers.every((record) => {
+		const owner = fold(record.name);
+		if (owner === own) return true;
+		return above.has(owner) && (record.type === TYPE_DNAME || (record.type === TYPE_RRSIG && record.data?.typeCovered === TYPE_DNAME));
+	});
 }
 
 /**
@@ -231,12 +282,18 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 		return found === null || found.state === "failure" ? null : found;
 	}
 
-	/** The look of a timer: a throw in it is a fault (not for a lookup) and counts as nothing found, so the ordinary failure follows. */
+	/**
+	 * A look that may throw: the throw counts as nothing found, so the ordinary failure follows, and it is a fault (not for a lookup),
+	 * once for the whole query however many of its looks throw (F5).
+	 */
 	function lookSafely(waiter) {
 		try {
 			return look(waiter);
 		} catch {
-			if (!waiter.isolated) stats.fault++;
+			if (!waiter.isolated && !waiter.faulted) {
+				waiter.faulted = true;
+				stats.fault++;
+			}
 			return null;
 		}
 	}
@@ -491,7 +548,17 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 		if (resolve === null) return Promise.resolve(failed({ code: 14 }, "not-ready"));
 		const isolated = args.isolated === true;
 		const now = clock.now();
-		const found = cache.lookup(key, { zones, address: args.address, touch: !isolated });
+		// the first look is safe too: a throw is nothing found, and one fault for the query (F5)
+		let found = null;
+		let faulted = false;
+		try {
+			found = cache.lookup(key, { zones, address: args.address, touch: !isolated });
+		} catch {
+			if (!isolated) {
+				faulted = true;
+				stats.fault++;
+			}
+		}
 		if (found !== null && found.state === "fresh") return Promise.resolve(ok(found.entry));
 		if (found !== null && found.state === "failure") return Promise.resolve(failed(found.entry.failure.error, "stored"));
 		const old = found === null ? null : found.entry;
@@ -527,6 +594,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 				asker: args.address,
 				deadline,
 				done: false,
+				faulted,
 				joined: false,
 				timer: null,
 				again: null,
