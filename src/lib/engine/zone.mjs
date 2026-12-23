@@ -249,7 +249,7 @@ function addressOf(index, client, host, from, stats) {
 		// outside, but a name public DNS gave already is looked up as usual, and the zone counts as absent.
 		if (!lan) {
 			const hidden = findZone(index, name, { lan: true });
-			if (hidden !== null && hidden.closed !== "disabled") return from === null || from === undefined ? null : none();
+			if (hidden !== null) return from === null || from === undefined ? null : none();
 		}
 		return null;
 	}

@@ -237,6 +237,11 @@ describe("3.69 and 21.3 address and stops for a held zone", () => {
 		const index = holds(indexOf([hosted("example.com.", { "ns.example.com.": host("10.0.10.20") }), hosted("zone.example.org.", { "sub.zone.example.org.": cut("ns.example.com.") })]), true);
 		expect(address(index, lan, "x.sub.zone.example.org.", null).route.servers).toEqual([{ name: "ns.example.com.", addresses: [] }]);
 	});
+	it("stops is false for a held zone that is hidden from the client outside", () => {
+		const index = holds(build(zonesOf("hosted", true)), true);
+		expect(stops(index, "ns.example.com.", { lan: false, route: null, type: T.A })).toBe(false);
+		expect(stops(index, "ns.example.com.", { lan: true, route: null, type: T.A })).toBe(true);
+	});
 	it("stops is true for a held zone, either client", () => {
 		const index = holds(build(zonesOf("hosted", false)), false);
 		expect(stops(index, "ns.example.com.", { lan: true, route: null, type: T.A })).toBe(true);

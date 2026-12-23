@@ -315,7 +315,7 @@ describe("3.59 a chain into a forward zone that this view may not use", () => {
 	const index = indexOf([hosted("example.com.", { "a.example.com.": alias("x.fwd.example.org.") }), routed("fwd.example.org.", "forward", { views: ["guest"] })]);
 	it("recursion and RD: REFUSED with the CNAME", () => {
 		const r = ask(index, "a.example.com.", T.A, asking);
-		expect([r.rcode, lines(r.answers), r.pending]).toEqual([5, ["a.example.com. 3600 CNAME x.fwd.example.org."], null]);
+		expect([r.rcode, r.aa, lines(r.answers), r.pending]).toEqual([5, true, ["a.example.com. 3600 CNAME x.fwd.example.org."], null]);
 	});
 	it("without recursion: NOERROR with the CNAME", () => {
 		const r = ask(index, "a.example.com.", T.A, { who: client({ recursion: false }) });
@@ -345,6 +345,11 @@ describe("3.62 P hosted with a cut at Z or above it", () => {
 			expect(asked.pending.route.kind).toBe("delegation");
 		});
 	}
+	it("DS at Z with the cut at Z, Z hidden, a client outside: P's NODATA too", () => {
+		for (const who of [outside(), outside({ recursion: true })]) {
+			expect(brief(ask(dsZone("hidden", Z), Z, T.DS, { who, over: { recurse: true } }))).toEqual({ rcode: 0, aa: true, answers: [], authorities: [SOA("example.com.")], pending: null });
+		}
+	});
 	it("DS at Z with the cut at Z: P's NODATA, whether Z is hidden or failed", () => {
 		for (const state of ["hidden", "failed"]) {
 			for (const [who, over] of [[client(), {}], [client({ recursion: true }), { over: { recurse: true } }]]) {

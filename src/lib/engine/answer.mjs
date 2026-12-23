@@ -163,9 +163,11 @@ function notReady(result) {
  * @param {object} result
  */
 function refuse(result) {
-	const answers = result.answers;
+	const { answers, aa } = result;
 	fail(result, REFUSED, null);
 	result.answers = answers;
+	// AA describes the first owner name (RFC 1035 4.1.1): a chain that began in a hosted zone keeps it.
+	result.aa = aa;
 }
 
 /**

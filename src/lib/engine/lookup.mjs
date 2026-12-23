@@ -34,6 +34,9 @@ export const TYPE_RRSIG = 46;
 export const TYPE_ANY = 255;
 export const CLASS_IN = 1;
 
+/** What a client outside gets from a stripped copy that has nothing for its view. */
+const EMPTY_NODES = Object.freeze({});
+
 /** Codec records made from one rrset, by rrset: only for an owner that is the node's own name, so a wildcard's expansion isn't kept. */
 const made = new WeakMap();
 
@@ -85,7 +88,9 @@ export function nodesFor(prepared, client) {
 	const snapshot = prepared.snapshot;
 	const source = !client.isLan && snapshot.stripped !== null && snapshot.stripped !== undefined ? snapshot.stripped : snapshot.variants;
 	const variant = Object.hasOwn(source, client.view) ? source[client.view] : source.all;
-	return (variant ?? snapshot.variants.all).nodes;
+	if (variant !== undefined) return variant.nodes;
+	// A source with no `all` and no entry for the view, a stripped copy included, gives nothing: never the full data.
+	return EMPTY_NODES;
 }
 
 /**

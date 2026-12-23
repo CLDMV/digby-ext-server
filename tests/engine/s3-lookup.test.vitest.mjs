@@ -111,6 +111,11 @@ describe("3.24 stripped data for a client outside the LAN", () => {
 	const withStripped = hosted("example.com.", { "www.example.com.": host("10.0.10.20") }, { stripped: { all: { nodes: { ...plain.variants.all.nodes, "www.example.com.": host("203.0.113.5") } } } });
 	it("a client outside gets the stripped copy", () => expect(lines(ask(indexOf([withStripped]), "www.example.com.", T.A, { who: outside() }).answers)).toEqual(["www.example.com. 3600 A 203.0.113.5"]));
 	it("a client in the LAN gets the full data", () => expect(lines(ask(indexOf([withStripped]), "www.example.com.", T.A).answers)).toEqual(["www.example.com. 3600 A 10.0.10.20"]));
+	it("a stripped copy that has nothing for the client's view gives the client outside no data, never the full data", () => {
+		const onlyLan = hosted("example.com.", { "www.example.com.": host("10.0.10.20") }, { stripped: { lan: { nodes: { ...plain.variants.all.nodes } } } });
+		const r = ask(indexOf([onlyLan]), "www.example.com.", T.A, { who: outside() });
+		expect([r.answers, r.rcode]).toEqual([[], 3]);
+	});
 	it("stripped null: a client outside gets the full data", () => expect(lines(ask(indexOf([plain]), "www.example.com.", T.A, { who: outside() }).answers)).toEqual(["www.example.com. 3600 A 10.0.10.20"]));
 });
 
