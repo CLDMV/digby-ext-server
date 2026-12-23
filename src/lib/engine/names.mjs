@@ -14,13 +14,14 @@
  */
 
 /**
- * @fileoverview Names (CLDMV/digby#13, section 6.1): folding, suffix walking and wire length. The codec's presentation form is pure ASCII,
- * everything else being `\DDD`, so folding is exactly A-Z (RFC 4343). A dot separates labels only when it isn't escaped: `\DDD` is four
- * characters and `\x` two. These are written here rather than called on the codec, because a leaf call costs more than the work.
+ * @fileoverview Names (CLDMV/digby#13, section 6.1): folding, suffix walking and wire length. The codec's presentation form is pure
+ * ASCII, everything else being `\DDD`, so on such a name `toLowerCase` folds exactly A-Z (RFC 4343). A dot separates labels only when it
+ * isn't escaped: `\DDD` is four characters and `\x` two. These are written here rather than called on the codec, because a leaf call costs
+ * more than the work.
  */
 
 /**
- * Fold a name for comparison: lower-case A-Z, nothing else.
+ * Fold a name for comparison. The names given are the codec's pure-ASCII presentation form, on which this changes A-Z and nothing else.
  * @param {string} name
  * @returns {string}
  */

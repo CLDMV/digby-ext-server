@@ -160,16 +160,6 @@ describe("what ends a hold (row 1.21)", () => {
 		expect(held()).toBe("outside");
 	});
 
-	it("a refused push settles nothing", () => {
-		push();
-		place(hold(1));
-		const made = container({ zones: [zone({ name: "example.com." })], settled: [1] });
-		const bad = Object.freeze({ ...made, version: "x" });
-		expect(refusalOf(() => buildIndex(bad))?.code).toBe("BAD_SNAPSHOT");
-		expect(held()).toBe("outside");
-		expect(inspect().holds).toHaveLength(1);
-	});
-
 	it("a push from a new activation frees it", () => {
 		push();
 		place(hold(1));
@@ -374,13 +364,6 @@ describe("strict (row 1.25)", () => {
 		const base = inspect().strict;
 		settle({ activation: "A", settled: [], index: buildIndex(made(2, [{ zone: LAN, lan: true }])) });
 		expect(new Set(log)).toEqual(new Set(["zone"]));
-		expect(inspect().strict).toBe(base);
-	});
-
-	it("stays when a push is refused", () => {
-		push();
-		const base = inspect().strict;
-		expect(refusalOf(() => buildIndex(Object.freeze({ ...container(), version: "x" })))).not.toBeNull();
 		expect(inspect().strict).toBe(base);
 	});
 

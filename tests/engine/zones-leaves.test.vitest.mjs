@@ -58,12 +58,14 @@ describe("server.snapshot.zones.set (rows 1.4, 1.5, 1.9)", () => {
 		const before = current("zones");
 		await t.api.server.snapshot.zones.hold({ zone: "example.com.", activation: "A", number: 1, everyone: false });
 		const held = current("zones");
+		const strict = inspect().strict;
 		const err = await refused(() => t.api.server.snapshot.zones.set(Object.freeze({ ...container({ zones: [zone({ name: "example.com." })], settled: [1] }), failed: undefined })));
 		expect(err?.code).toBe("BAD_SNAPSHOT");
 		expect(err?.field).toBe("snapshot");
 		expect(current("zones")).toBe(held);
 		expect(current("zones")).not.toBe(before);
 		expect(inspect().holds).toHaveLength(1);
+		expect(inspect().strict).toBe(strict);
 	});
 
 	it("names the zone in the refusal", async () => {

@@ -112,7 +112,7 @@ describe("buildIndex refuses a bad container with BAD_SNAPSHOT (rows 1.5, 1.12)"
 		expect(refusalOf(raw({ failed: f([f({ zone: "LAN.example.com.", hidden: false })]) })).message).toContain("LAN.example.com.");
 	});
 
-	it("builds nothing from a container that is good", () => {
+	it("accepts a container of a primary, a forward and a stub", () => {
 		expect(refusalOf(container({ zones: [good, fwd, stub] }))).toBeNull();
 	});
 });
