@@ -168,6 +168,7 @@ row("8.7 a partial message while the session has paused reading is not destroyed
 row("8.7 octets that trickle in cannot keep the message alive: tcp.idle counts from its first octet", async () => {
 	const s = await sessionEnv({ policy: OPEN });
 	s.far.send([0x01, 0x00]);
+	await settle();
 	let sent = 2;
 	let at = 0;
 	while (!s.far.state.destroyed && at < 30_000) {
@@ -180,7 +181,7 @@ row("8.7 octets that trickle in cannot keep the message alive: tcp.idle counts f
 		}
 	}
 	return { at, sent, destroyed: s.far.state.destroyed };
-}, { at: 10_000, sent: 12, destroyed: true });
+}, { at: 10_000, sent: 11, destroyed: true });
 
 row("8.8 a keepalive option over TCP gets timeout 100 (10 s); over UDP the reply has no such option", async () => {
 	const s = await sessionEnv({ policy: OPEN });
@@ -206,6 +207,12 @@ row("8.10 1,680 stored answers in one chunk: at most 64 per turn, and another se
 	const a = await sessionEnv({ policy: OPEN, peer: { mark: () => order.push("A") } });
 	await a.env.udp().ask(wire.decode(bytesOf({ id: 1 })), { address: "10.0.10.50", port: 40000 });
 	const b = await sessionEnv({ env: a.env, last: 51, peer: { mark: () => order.push("B") } });
+	const marks = [];
+	const set = a.clock.timers.set;
+	a.clock.timers.set = (fn, ms) => {
+		if (ms === 0) marks.push(a.far.count());
+		return set.call(a.clock.timers, fn, ms);
+	};
 	a.far.send(many(1680, fast));
 	await until(() => a.far.count() === 64);
 	await settle();
@@ -213,14 +220,11 @@ row("8.10 1,680 stored answers in one chunk: at most 64 per turn, and another se
 	b.far.send(framed({ id: 9000 }));
 	await until(() => b.far.count() === 1);
 	const sinceA = a.far.count();
-	const turns = [first];
-	for (let i = 0; i < 100 && a.far.count() < 1680; i++) {
-		const before = a.far.count();
-		a.clock.advance(0);
-		await settle(2);
-		turns.push(a.far.count() - before);
-	}
-	return { first, bAt: order.indexOf("B"), sinceA, perTurn: Math.max(...turns), total: a.far.count(), turns: turns.filter((n) => n > 0).length, different: new Set(a.far.ids()).size };
+	a.clock.advance(0);
+	await settle();
+	const all = [0, ...marks, a.far.count()];
+	const perTurn = all.slice(1).map((n, i) => n - all[i]);
+	return { first, bAt: order.indexOf("B"), sinceA, perTurn: Math.max(...perTurn), total: a.far.count(), turns: perTurn.length, different: new Set(a.far.ids()).size };
 }, { first: 64, bAt: 64, sinceA: 64, perTurn: 64, total: 1680, turns: 27, different: 1680 });
 
 // ---- the points of the brief ----
@@ -394,4 +398,4 @@ row("P5 send answers false once the stream is destroyed, and true when write() r
 	await until(() => s.far.state.closed);
 	sends.push(accept(reply, null, null));
 	return { sends, writes: s.far.state.writes };
-}, { sends: [true, true, false], writes: 2 });
+}, { sends: [true, true, false], writes: 1 });

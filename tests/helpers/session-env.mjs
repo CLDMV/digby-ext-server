@@ -60,7 +60,7 @@ export function peer({ hold = false, mark = null } = {}) {
 	const held = [];
 	const state = { destroyed: false, ended: false, errors: 0, closed: false, writes: 0, atEnd: null };
 	const stream = new Duplex({
-		highWaterMark: 1 << 16,
+		readableHighWaterMark: 1 << 16,
 		writableHighWaterMark: hold ? 1 : 1 << 20,
 		read() {},
 		write(chunk, encoding, callback) {
