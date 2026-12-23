@@ -122,7 +122,6 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 
 	let generation = null;
 	let closed = false;
-	const channels = new Set();
 
 	/** What the limiter is handed, reused because it reads both at once and keeps neither. */
 	const limitArg = { kind: "", name: "" };
@@ -289,7 +288,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 			additionals: [],
 			error: null,
 			limit: result.limit,
-			source: result.source
+			source: "none"
 		});
 	}
 
@@ -347,7 +346,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 		if (body === null && !(!hasRecords(result) && (result.rcode === SERVFAIL || result.rcode === REFUSED))) body = encodeBody(g, key, question, result, store);
 		const rcode = body === null ? result.rcode : body.rcode;
 		const error = body === null ? result.error : body.error;
-		const source = src.source;
+		const source = rcode === SERVFAIL ? "none" : src.source;
 		const tail = tailFor(q, error && rcode !== REFUSED ? error : null, 0);
 		let bytes;
 		if (body === null) {
@@ -414,7 +413,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 			.then((out) => {
 				// a privacy change came in while this waited: the query starts again under the zones of now (section 4.4)
 				const later = now();
-				if (later !== g && later.zones !== null && later.views !== null && later.zones.strict > index.strict) return route(q, later, attempt + 1);
+				if (later !== g && (later.zones === null || later.zones.strict > index.strict)) return route(q, later, attempt + 1);
 				let made;
 				if (out?.status === "failed") {
 					if (pending.proof || pending.reply) made = resume(g, client, result, null, options);
@@ -567,7 +566,6 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 		if (transport !== "udp" && transport !== "tcp") throw refuse(`open needs a transport of "udp" or "tcp", got ${String(transport)}`, "transport");
 		if (typeof send !== "function") throw refuse("open needs a send function", "send");
 		const channel = { listener, transport, send };
-		channels.add(channel);
 		return function receive(data, from, to) {
 			if (closed) return undefined;
 			const q = { channel, data, from, to, sent: false, addr: null, header: null, message: null, edns: null, dnssec: false, adQuery: false, cdQuery: false, keepalive: false, verdict: "none", cookieOut: null, deadline: null };
@@ -646,7 +644,6 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 			misses.close();
 			cache.close();
 			if (generation !== null) generation.bodies.drop();
-			channels.clear();
 		}
 	};
 }
