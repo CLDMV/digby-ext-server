@@ -953,23 +953,44 @@ row("6.11 a query that waits while a privacy change comes in starts again under 
 	return { rounds, rcode: last?.rcode ?? null, error: last?.opt ?? null, sent: t.sent.length, settled: waiting === undefined };
 }, { rounds: [[1, 0, 1, 0], [1, 0, 2, 0], [1, 0, 3, 0], [0, 1, null, null]], rcode: 2, error: [["error", 14]], sent: 1, settled: false });
 
-row("6.11 a snapshot that goes missing while a query waits: the query starts again and gets SERVFAIL 14, not the answer of the old zones", async () => {
+row("6.11 a snapshot that goes missing, or a strict counter that goes down, while a query waits: the query starts again and gets SERVFAIL 14, not the answer of the old zones", async () => {
 	const out = [];
-	for (const gone of ["views", "zones"]) {
+	for (const change of ["views gone", "zones gone", "strict lower"]) {
 		const held = gate();
-		const env = await makeEnv({ misses: held.misses, policy: OPEN });
+		const env = await makeEnv({ misses: held.misses, policy: OPEN, index: { ...indexOf([example()]), strict: 3 } });
 		const t = env.udp();
 		t.raw(bytesOf({ name: "example.org.", edns: edns() }), from());
-		if (gone === "views") env.snap.views = null;
-		else env.snap.zones = null;
-		if (gone === "views") env.snap.zones = { ...env.snap.zones, strict: 5 };
+		if (change === "views gone") env.snap.views = null;
+		else if (change === "zones gone") env.snap.zones = null;
+		else env.snap.zones = { ...indexOf([example()]), strict: 0 };
 		held.release({ status: "failed", error: { code: 22 }, reason: "x", code: null, message: null, cached: null });
 		await tick();
 		const last = t.sent.length === 0 ? null : seen(wire.decode(t.sent[0].bytes));
-		out.push([gone, last?.rcode ?? null, last?.opt ?? null]);
+		out.push([change, last?.rcode ?? null, last?.opt ?? null]);
 	}
 	return out;
-}, [["views", 2, [["error", 14]]], ["zones", 2, [["error", 14]]]]);
+}, [["views gone", 2, [["error", 14]]], ["zones gone", 2, [["error", 14]]], ["strict lower", 2, [["error", 14]]]]);
+
+row("5 spellings of one name that differ in case share one stored body, and each reply keeps its own spelling", async () => {
+	const env = await makeEnv({ policy: OPEN });
+	const t = env.udp();
+	const spelled = [];
+	for (const name of ["www.example.com.", "WWW.Example.COM.", "wWw.eXaMpLe.CoM."]) spelled.push((await t.ask(bytesOf({ name }), from())).questions[0].name);
+	const c = env.counters();
+	return { spelled, hit: c.bodies.hit, miss: c.bodies.miss };
+}, { spelled: ["www.example.com.", "WWW.Example.COM.", "wWw.eXaMpLe.CoM."], hit: 2, miss: 1 });
+
+row("7.4 an error reply to a client without recursion has RA=0, and to one with recursion RA=1, on every row that sends one", async () => {
+	const env = await makeEnv({ views: classifyBy({ "10.0.10.60": OFFICE, "10.0.10.50": LAN }), policy: OPEN });
+	const t = env.udp();
+	const ra = [];
+	for (const last of [60, 50]) {
+		const row = [];
+		for (const over of [{ cls: 3 }, { type: 252 }, { edns: edns({ version: 1 }) }, { name: "example.org.", rd: false }]) row.push((await t.ask(bytesOf(over), from(last))).flags.ra);
+		ra.push(row);
+	}
+	return ra;
+}, [[false, false, false, false], [true, true, true, true]]);
 
 row("6.7 something that throws inside the engine: a misses object that throws, one that rejects, a store that throws: SERVFAIL with the header only, a fault each time, nothing thrown out of receive", async () => {
 	const out = [];
@@ -983,10 +1004,10 @@ row("6.7 something that throws inside the engine: a misses object that throws, o
 		} catch {
 			thrown = true;
 		}
-		out.push([thrown, r?.rcode, r?.questions.length, r?.edns ?? null, env.counters().fault]);
+		out.push([thrown, r?.rcode, r?.questions.length, r?.edns ?? null, env.counters().fault, [r?.id, r?.flags.rd]]);
 	}
 	return out;
-}, [[false, 2, 0, null, 1], [false, 2, 0, null, 1], [false, 2, 0, null, 1]]);
+}, [[false, 2, 0, null, 1, [0x1234, true]], [false, 2, 0, null, 1, [0x1234, true]], [false, 2, 0, null, 1, [0x1234, true]]]);
 
 row("6.8 a limited error reply that slips is TC=1 with the header and question only, counted under replies and truncated.limited and not under rcode or source", async () => {
 	const env = await makeEnv({ policy: { rrl: { rate: 2, slip: 2 } } });
