@@ -898,18 +898,46 @@ row("6.1 row 14: a question that leaves the zones reaches the misses with its ke
 	isolated: false
 });
 
-row("6.1 row 14: a question without RD that leaves the zones is REFUSED for a client with recursion, and the misses are not asked", async () => {
+row("6.1 row 14: a question without RD that leaves the zones is REFUSED for a client with recursion, at once, and the misses are not asked", async () => {
 	const held = gate();
 	const env = await makeEnv({ misses: held.misses, policy: OPEN });
-	const r = await env.udp().ask(bytesOf({ name: "example.org.", rd: false }), from());
-	return { rcode: r.rcode, ra: r.flags.ra, asked: held.calls.length };
-}, { rcode: 5, ra: true, asked: 0 });
+	const t = env.udp();
+	const returned = t.raw(bytesOf({ name: "example.org.", rd: false }), from());
+	return { sent: t.sent.length, rcode: t.sent.length === 1 ? readHeader(t.sent[0].bytes).rcode : null, returnedAtOnce: returned === undefined, asked: held.calls.length };
+}, { sent: 1, rcode: 5, returnedAtOnce: true, asked: 0 });
+
+row("6.1 row 14: what a waiting query hands the misses is the client's own: the key (view, inside or outside the LAN, CD), stop and address answer for that client", async () => {
+	const index = indexOf([example(), routed("corp.example.net.", "forward"), hosted("hidden.example.net.", { "ns.hidden.example.net.": host("10.0.10.31") }, { hidden: true })]);
+	const OUTSIDE = Object.freeze({ view: "guest", recursion: true, internal: false, isLan: false });
+	const out = [];
+	for (const address of ["10.0.10.50", "203.0.113.50"]) {
+		const held = gate();
+		const env = await makeEnv({ index, misses: held.misses, views: classifyBy({ "10.0.10.50": LAN, "203.0.113.50": OUTSIDE }), policy: OPEN });
+		const waiting = env.udp().raw(bytesOf({ name: "a.corp.example.net.", cd: true }), { address, port: 5 });
+		const args = held.calls[0].args;
+		out.push({
+			key: args.key.replace(/#a+\|/, "#|"),
+			client: args.client,
+			dnssec: args.dnssec,
+			stopsAtAHiddenZone: args.stop("a.hidden.example.net."),
+			stopsAtAnotherName: args.stop("x.example.org."),
+			hiddenHost: args.address("ns.hidden.example.net.", null),
+			visibleHost: args.address("www.example.com.", null)
+		});
+		held.release();
+		await waiting;
+	}
+	return out;
+}, [
+	{ key: "lan|1|corp.example.net.#|0|1|1|a.corp.example.net.", client: { view: "lan", isLan: true, internal: false, address: "10.0.10.50" }, dnssec: { wanted: false, unchecked: true }, stopsAtAHiddenZone: true, stopsAtAnotherName: false, hiddenHost: { addresses: ["10.0.10.31"] }, visibleHost: { addresses: ["10.0.10.20"] } },
+	{ key: "guest|0|corp.example.net.#|0|1|1|a.corp.example.net.", client: { view: "guest", isLan: false, internal: false, address: "203.0.113.50" }, dnssec: { wanted: false, unchecked: true }, stopsAtAHiddenZone: false, stopsAtAnotherName: false, hiddenHost: null, visibleHost: { addresses: ["10.0.10.20"] } }
+]);
 
 row("6.11 a query that waits while a privacy change comes in starts again under the new zones, keeps its first deadline, and after 3 restarts is SERVFAIL with extended error 14", async () => {
 	const held = gate();
 	const env = await makeEnv({ misses: held.misses, policy: OPEN });
 	const t = env.udp();
-	const waiting = t.raw(bytesOf({ name: "example.org.", id: 9 }), from());
+	const waiting = t.raw(bytesOf({ name: "example.org.", id: 9, edns: edns() }), from());
 	const first = held.calls[0].args.deadline;
 	env.clock.advance(1000);
 	const rounds = [];
@@ -922,7 +950,7 @@ row("6.11 a query that waits while a privacy change comes in starts again under 
 	await waiting;
 	const last = seen(wire.decode(t.sent[t.sent.length - 1].bytes));
 	return { rounds, rcode: last.rcode, error: last.opt, sent: t.sent.length };
-}, { rounds: [[1, 0, 1, 0], [1, 0, 2, 0], [1, 0, 3, 0], [0, 1, null, null]], rcode: 2, error: null, sent: 1 });
+}, { rounds: [[1, 0, 1, 0], [1, 0, 2, 0], [1, 0, 3, 0], [0, 1, null, null]], rcode: 2, error: [["error", 14]], sent: 1 });
 
 row("6.7 something that throws inside the engine: a misses object that throws, one that rejects, a store that throws: SERVFAIL with the header only, a fault each time, nothing thrown out of receive", async () => {
 	const out = [];
@@ -1001,6 +1029,25 @@ row("6.1 configure: turning cookies off and on makes a new secret, so a server c
 	const after = env.counters().cookie;
 	return { before, validAfter: after.valid - before.valid, invalidAfter: after.invalid - before.invalid };
 }, { before: { valid: 1, invalid: 0, none: 1 }, validAfter: 0, invalidAfter: 1 });
+
+row("6.1 status: pending.total is the queries waiting (S5's `waiting`), not the calls open", async () => {
+	const misses = { ...countOpen("none"), fetch: () => new Promise(() => {}), size: () => ({ open: 1, waiting: 2 }) };
+	const env = await makeEnv({ misses, policy: OPEN });
+	return env.engine.status().pending;
+}, { total: 2, limit: 2000 });
+
+row("5 the listener is part of what a client is: the same address on two listeners is classified twice, and a listener named null is not the same as none", async () => {
+	const asked = [];
+	const views = Object.freeze({ version: 1, classify: (address, listener) => (asked.push(listener), listener === "guest" ? { view: "guest", recursion: false, internal: false, isLan: false } : LAN) });
+	const env = await makeEnv({ views, policy: OPEN });
+	const names = ["guest", "lan", "null", null];
+	const out = [];
+	for (const listener of names) {
+		const t = env.transport.udp({ listener });
+		out.push((await t.ask(bytesOf({ name: "lanonly.example.com." }), from())).rcode);
+	}
+	return { out, asked };
+}, { out: [3, 3, 3, 3], asked: ["guest", "lan", "null", null] });
 
 row("6.6 close stops the misses, and cache.flush asks the misses first and then the cache", async () => {
 	const order = [];
