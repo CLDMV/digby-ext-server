@@ -22,7 +22,7 @@
  * clock are given.
  */
 
-/** Messages started in one turn; the rest wait for `timers.set(next, 0)`. */
+/** Messages started in one turn, answers included; the rest wait for `timers.set(next, 0)`. */
 const TURN = 64;
 /** Used only when the policy has no `tcp` setting. */
 const PIPELINE = 64;
@@ -60,6 +60,8 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 	let dead = false;
 	let finished = false;
 	let pumping = false;
+	// messages started since the last turn began: the events that begin a turn (input, drain, the next-turn timer) reset it, an answer does not
+	let turn = 0;
 	let again = false;
 	let nextTimer = null;
 	// the partial message: octets received that no framed message has used yet
@@ -78,7 +80,11 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 		try {
 			if (stream.destroyed || !stream.writable) return false;
 			const ok = stream.write(wire.tcp.frame(bytes));
-			if (ok === false) blocked = true;
+			if (ok === false) {
+				blocked = true;
+				// reading has paused: the idle time of a partial message stands still from here
+				syncTimer();
+			}
 			return true;
 		} catch {
 			return false;
@@ -150,21 +156,22 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 
 	function settled() {
 		unanswered--;
-		if (!dead) pump();
+		if (!dead) pump(false);
 	}
 
-	function pump() {
+	/** @param {boolean} begins - the call comes from an event that begins a turn, not from an answer */
+	function pump(begins) {
 		if (dead) return;
+		if (begins) turn = 0;
 		if (pumping) {
 			again = true;
 			return;
 		}
 		pumping = true;
 		try {
-			let started = 0;
 			do {
 				again = false;
-				started = work(started);
+				work();
 			} while (again && !dead);
 		} finally {
 			pumping = false;
@@ -175,14 +182,14 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 		}
 	}
 
-	function work(started) {
+	function work() {
 		while (!dead) {
 			if (listLength() > 0) {
 				if (nextTimer !== null || !canStart()) break;
-				if (started >= TURN) {
+				if (turn >= TURN) {
 					nextTimer = timers.set(() => {
 						nextTimer = null;
-						pump();
+						pump(true);
 					}, 0);
 					break;
 				}
@@ -192,7 +199,7 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 					list = [];
 					head = 0;
 				}
-				started++;
+				turn++;
 				start(message);
 				continue;
 			}
@@ -206,22 +213,21 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 			if (chunk === null) break;
 			ingest(chunk);
 		}
-		return started;
 	}
 
 	function onReadable() {
-		pump();
+		pump(true);
 	}
 
 	function onEnd() {
 		ended = true;
 		partial = false;
-		pump();
+		pump(true);
 	}
 
 	function onDrain() {
 		blocked = false;
-		pump();
+		pump(true);
 	}
 
 	function onClose() {
@@ -270,7 +276,7 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 	stream.on("drain", onDrain);
 	stream.on("close", onClose);
 	stream.on("error", onClose);
-	pump();
+	pump(true);
 
 	return {
 		close() {
