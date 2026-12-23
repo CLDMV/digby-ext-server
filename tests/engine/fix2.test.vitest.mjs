@@ -1,0 +1,340 @@
+/**
+ *
+ *	@Project: @cldmv/digby-ext-server
+ *	@Filename: tests/engine/fix2.test.vitest.mjs
+ *	@Date: 2026-12-23T12:00:00-08:00 (1798056000)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-23T12:00:00-08:00 (1798056000)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview The S5 follow-up in `miss.mjs` (CLDMV/digby#13, brief engine-s5-fix2). Point 1: `finish` settles every waiting query,
+ * also when `cache.fail` throws. Point 2: `from` is kept as `null` or `{ kind, zone }`. Point 3: `wellFormed` gets the question and
+ * refuses a part whose CNAMEs are not one chain in order. Every title names its point. No sleeps: the clock stand-in and calls the
+ * rows end themselves.
+ */
+
+import { describe, expect, it } from "vitest";
+import { CLASS, NAME, TYPE, a, addressOf, ask, fill, good, make, settled } from "../helpers/miss-env.mjs";
+
+const HOST = "ns1.lan.example.com.";
+const outside = { lan: false, from: "203.0.113.9" };
+const cname = (name, target, ttl = 3600) => ({ name, type: TYPE.CNAME, class: CLASS.IN, ttl, data: { target } });
+const rrsig = (name, ttl = 3600) => ({ name, type: 46, class: CLASS.IN, ttl, data: { covered: 1 } });
+const dname = (name, target, ttl = 3600) => ({ name, type: 39, class: CLASS.IN, ttl, data: { target } });
+const part = (answers, over = {}) => ({ rcode: 0, answers, authorities: [], authenticated: false, next: null, ...over });
+const SOA = { name: "example.net.", type: TYPE.SOA, class: CLASS.IN, ttl: 300, data: { mname: "ns1.example.net.", rname: "hostmaster.example.net.", serial: 7, refresh: 3600, retry: 600, expire: 86400, minimum: 300 } };
+/** Unhandled rejections seen while `body` runs and the loop turns once more. */
+async function unhandledDuring(body) {
+	const seen = [];
+	const note = (reason) => seen.push(reason);
+	process.on("unhandledRejection", note);
+	try {
+		await body();
+		await new Promise((done) => setImmediate(done));
+	} finally {
+		process.off("unhandledRejection", note);
+	}
+	return seen;
+}
+const thrower = () => {
+	throw new RangeError("the list of what was asked passed the size limit");
+};
+
+describe("S5 fix2 point 1: finish settles every waiting query, whatever throws", () => {
+	it("fix2.1.1 cache.fail throws when a call fails: both waiting queries get their failure at once, one fault, no call left, nothing unhandled", async () => {
+		const env = make();
+		env.cache.fail = thrower;
+		const got = [];
+		const seen = await unhandledDuring(async () => {
+			const one = ask(env, outside);
+			const two = ask(env, { ...outside, from: "203.0.113.10" });
+			expect(env.calls).toHaveLength(1);
+			one.then((result) => got.push(result));
+			two.then((result) => got.push(result));
+			env.calls[0].fail("unreachable");
+			await settled();
+		});
+		expect(got.map((result) => result.status)).toEqual(["failed", "failed"]);
+		expect(got[0].error).toEqual({ code: 23 });
+		expect(env.stats.fault).toBe(1);
+		expect(env.miss.size()).toMatchObject({ calls: 0, open: 0, waiting: 0 });
+		expect(seen).toEqual([]);
+		env.miss.close();
+	});
+
+	it("fix2.1.2 cache.fail throws at the call's own deadline: the call ends, the clock step doesn't throw, one fault, nothing waiting", async () => {
+		const env = make();
+		env.cache.fail = thrower;
+		const seen = await unhandledDuring(async () => {
+			const one = ask(env, outside);
+			one.catch(() => {});
+			expect(() => env.clock.advance(env.policy.pending.deadline + 1)).not.toThrow();
+			expect((await one).status).toBe("failed");
+		});
+		expect(env.stats.fault).toBe(1);
+		expect(env.miss.size()).toMatchObject({ calls: 0, open: 0, waiting: 0 });
+		expect(seen).toEqual([]);
+	});
+
+	it("fix2.1.3 cache.fail throws and an expired copy is there: the waiting query is sent the stale answer, not left to its deadline", async () => {
+		const env = make();
+		await fill(env, good("10.0.10.60"), outside);
+		env.clock.advance(61_000);
+		env.cache.fail = thrower;
+		const got = [];
+		const seen = await unhandledDuring(async () => {
+			const waiting = ask(env, { ...outside, from: "203.0.113.10" });
+			waiting.then((result) => got.push(result));
+			env.calls.at(-1).fail("timeout");
+			await settled();
+		});
+		expect(got).toHaveLength(1);
+		expect(got[0]).toMatchObject({ status: "stale", reason: "failed" });
+		expect(addressOf(got[0])).toBe("10.0.10.60");
+		expect(env.stats.fault).toBe(1);
+		expect(seen).toEqual([]);
+	});
+
+	it("fix2.1.4 an answer that can't be kept and then cache.fail throws: the fault is counted once, not twice", async () => {
+		const env = make();
+		env.cache.put = () => {
+			throw Object.assign(new RangeError("too-big"), { code: "too-big" });
+		};
+		env.cache.fail = thrower;
+		const got = [];
+		await unhandledDuring(async () => {
+			ask(env, outside).then((result) => got.push(result));
+			env.calls[0].done(good());
+			await settled();
+		});
+		expect(got.map((result) => result.status)).toEqual(["failed"]);
+		expect(env.stats.fault).toBe(1);
+		expect(env.miss.size()).toMatchObject({ calls: 0, open: 0, waiting: 0 });
+	});
+
+	it("fix2.1.5 cache.put throws something that isn't a size error and cache.fail throws too: the query still gets its failure", async () => {
+		const env = make();
+		env.cache.put = thrower;
+		env.cache.fail = thrower;
+		const got = [];
+		const seen = await unhandledDuring(async () => {
+			ask(env, outside).then((result) => got.push(result));
+			env.calls[0].done(good());
+			await settled();
+		});
+		expect(got.map((result) => result.status)).toEqual(["failed"]);
+		expect(env.stats.fault).toBe(1);
+		expect(seen).toEqual([]);
+	});
+
+	it("fix2.1.6 the call is gone from the running calls, so the same question starts a new call", async () => {
+		const env = make();
+		env.cache.fail = thrower;
+		const first = ask(env, outside);
+		first.catch(() => {});
+		env.calls[0].fail("unreachable");
+		await settled();
+		ask(env, { ...outside, from: "203.0.113.11" });
+		expect(env.calls).toHaveLength(2);
+		env.miss.close();
+	});
+
+	it("fix2.1.7 with nothing throwing, a failed call is still stored as a failure and the waiting query gets the failure", async () => {
+		const env = make();
+		const one = ask(env, outside);
+		env.calls[0].fail("unreachable");
+		expect((await one).status).toBe("failed");
+		expect(env.stats.fault).toBe(0);
+		expect((await ask(env, outside)).reason).toBe("stored");
+	});
+});
+
+describe("S5 fix2 point 2: `from` is kept as null or { kind, zone }", () => {
+	/** An `address` that reads what zone.mjs reads of `from` (its line 261 and the hidden-zone line): null or not, `kind`, `zone`. */
+	const like = (host, from) => {
+		if (from === null || from === undefined) return { addresses: ["10.0.10.53"] };
+		if (from.kind === "delegation" && typeof from.zone === "string") return { addresses: [] };
+		return { addresses: ["10.0.10.54"] };
+	};
+	const servers = Array.from({ length: 300 }, (_, i) => ({ name: `ns${i}.sub.example.net.`, addresses: [`10.0.${i % 250}.${(i % 250) + 1}`] }));
+	const KINDS = [
+		["null", null, null],
+		["a stub", { kind: "stub", id: "lan.example.com.#1", zone: "lan.example.com.", to: ["10.0.10.53:53"] }, { kind: "stub", zone: "lan.example.com." }],
+		["a forward zone", { kind: "forward", id: "corp.example.net.#one", zone: "corp.example.net.", to: ["10.0.10.53:53"] }, { kind: "forward", zone: "corp.example.net." }],
+		["a delegation with 300 servers", { kind: "delegation", id: "cut#sub.example.net.#x", zone: "sub.example.net.", servers }, { kind: "delegation", zone: "sub.example.net." }],
+		["a server", { kind: "server", name: "ns.example.org." }, { kind: "server", zone: null }]
+	];
+	/** Learn one entry with a call that asked `address(HOST, from)`, then check it again against another index, as `cache.lookup` does. */
+	async function recheck(from) {
+		const env = make();
+		const first = ask(env, { ...outside, address: like });
+		env.calls[0].options.address(HOST, from);
+		env.calls[0].done(good("10.0.10.60"));
+		await first;
+		const seen = [];
+		const spy = (host, kept) => {
+			seen.push([host, kept]);
+			return like(host, kept);
+		};
+		const again = await ask(env, { ...outside, address: spy, zones: {} });
+		return { env, seen, again };
+	}
+	for (const [label, from, kept] of KINDS) {
+		it(`fix2.2.1 ${label}: what the entry asks again is ${JSON.stringify(kept)} and gives address the same answer, so the entry is used`, async () => {
+			const { env, seen, again } = await recheck(from);
+			expect(seen).toEqual([[HOST, kept]]);
+			if (kept !== null) expect(Object.keys(seen[0][1]).sort()).toEqual(["kind", "zone"]);
+			expect(addressOf(again)).toBe("10.0.10.60");
+			expect(env.calls).toHaveLength(1);
+		});
+	}
+
+	it("fix2.2.2 the same host and the same kind and zone with 65 different ids is one line: the call still keeps its answer", async () => {
+		const env = make();
+		const first = ask(env, { ...outside, address: like });
+		for (let i = 0; i < 65; i++) env.calls[0].options.address(HOST, { kind: "stub", id: `lan.example.com.#${i}`, zone: "lan.example.com.", to: ["10.0.10.53:53"] });
+		env.calls[0].done(good("10.0.10.60"));
+		await first;
+		expect(env.cache.size().entries).toBe(1);
+		expect(addressOf(await ask(env, { ...outside, address: like, zones: {} }))).toBe("10.0.10.60");
+		expect(env.calls).toHaveLength(1);
+	});
+
+	it("fix2.2.3 a delegation in one zone and in another is two lines, and so is a stub and a delegation of the same zone", async () => {
+		const env = make();
+		const first = ask(env, { ...outside, address: like });
+		env.calls[0].options.address(HOST, { kind: "delegation", id: "x", zone: "sub.example.net.", servers: [] });
+		env.calls[0].options.address(HOST, { kind: "delegation", id: "x", zone: "other.example.net.", servers: [] });
+		env.calls[0].options.address(HOST, { kind: "stub", id: "y", zone: "sub.example.net.", to: [] });
+		env.calls[0].done(good("10.0.10.60"));
+		await first;
+		const seen = [];
+		await ask(env, { ...outside, address: (host, kept) => (seen.push(kept), like(host, kept)), zones: {} });
+		expect(seen).toEqual([
+			{ kind: "delegation", zone: "sub.example.net." },
+			{ kind: "delegation", zone: "other.example.net." },
+			{ kind: "stub", zone: "sub.example.net." }
+		]);
+	});
+
+	it("fix2.2.4 a `from` that the original `address` would call another answer is not lost: a delegation of the zone is not a stub of it", async () => {
+		const env = make();
+		const first = ask(env, { ...outside, address: like });
+		env.calls[0].options.address(HOST, { kind: "delegation", id: "x", zone: "sub.example.net.", servers: [] });
+		env.calls[0].done(good("10.0.10.60"));
+		await first;
+		// the stand-in says something else for a delegation: the entry must not be given out
+		const other = (host, kept) => (kept !== null && kept.kind === "delegation" ? { addresses: ["10.0.10.99"] } : like(host, kept));
+		ask(env, { ...outside, address: other, zones: {} });
+		expect(env.calls).toHaveLength(2);
+		env.miss.close();
+	});
+});
+
+describe("S5 fix2 point 3: wellFormed gets the question and refuses a part that is not one chain in order", () => {
+	const A1 = "a.example.net.";
+	const B1 = "b.example.net.";
+	const C1 = "c.example.net.";
+	const refusedRows = [
+		["out of order: the second link first", part([cname(B1, C1), cname(NAME, B1), a(C1, "10.0.10.7")])],
+		["out of order, with next at the end of the listed chain", part([cname(B1, C1), cname(NAME, B1)], { next: B1 })],
+		["out of order, with next the end of the right chain", part([cname(B1, C1), cname(NAME, B1)], { next: C1 })],
+		["two CNAMEs for one owner", part([cname(NAME, A1), cname(NAME, B1), a(B1, "10.0.10.7")])],
+		["two CNAMEs for one owner, the same target twice", part([cname(NAME, A1), cname(NAME, A1), a(A1, "10.0.10.7")])],
+		["a CNAME that belongs to no link, after the chain", part([cname(NAME, A1), cname(C1, B1), a(A1, "10.0.10.7")])],
+		["a CNAME that belongs to no link, before the chain", part([cname(C1, B1), cname(NAME, A1), a(A1, "10.0.10.7")])],
+		["a chain that doesn't begin at the question's name", part([cname(A1, B1), a(B1, "10.0.10.7")])],
+		["a loop back to the question's name", part([cname(NAME, A1), cname(A1, NAME)])],
+		["a loop into the middle of the chain", part([cname(NAME, A1), cname(A1, B1), cname(B1, A1)])],
+		["a CNAME to itself", part([cname(NAME, NAME)])],
+		["next: null with the address owned by the middle of the chain", part([cname(NAME, A1), cname(A1, B1), a(A1, "10.0.10.7")])],
+		["next: null with the address owned by the name asked, a chain beside it", part([cname(NAME, A1), a(NAME, "10.0.10.7")])],
+		["next: null with the address owned by a name outside the chain", part([cname(NAME, A1), a("host.example.net.", "10.0.10.7")])],
+		["next: null, a hosted name's own address after a chain that ends elsewhere", part([cname(NAME, "out.example.org."), a("host.example.net.", "10.0.10.7")])],
+		["a next that is the middle of the chain", part([cname(NAME, A1), cname(A1, B1)], { next: A1 })],
+		["a next after a part with no chain at all", part([a(NAME, "10.0.10.7")], { next: A1 })]
+	];
+	for (const [label, answer] of refusedRows) {
+		it(`fix2.3.1 refused: ${label}: SERVFAIL, one fault, remembered for cache.failure seconds and never for the records' TTL`, async () => {
+			const env = make();
+			const result = await fill(env, answer, outside);
+			expect(result.status).toBe("failed");
+			expect(env.stats.fault).toBe(1);
+			expect(env.cache.size().entries).toBe(1);
+			expect((await ask(env, outside)).reason).toBe("stored");
+			expect(env.calls).toHaveLength(1);
+			env.clock.advance((env.policy.cache.failure + 1) * 1000);
+			ask(env, outside);
+			expect(env.calls).toHaveLength(2);
+			env.miss.close();
+		});
+	}
+
+	const acceptedRows = [
+		["a chain in order, the address at its end", part([cname(NAME, A1), cname(A1, B1), a(B1, "10.0.10.7")])],
+		["a chain in order, with next at its end", part([cname(NAME, A1), cname(A1, B1)], { next: B1 })],
+		["no chain, the address of the name asked", part([a(NAME, "10.0.10.7")])],
+		["a chain of one link, next at its target", part([cname(NAME, A1)], { next: A1 })],
+		["an empty answer with a chain: NODATA at its end", part([cname(NAME, A1), cname(A1, B1)], { authorities: [SOA] })],
+		["an empty answer with a chain: NXDOMAIN at its end", part([cname(NAME, A1)], { rcode: 3, authorities: [SOA] })],
+		["an empty answer, no chain: NODATA", part([], { authorities: [SOA] })],
+		["letter case: owners, targets and the address in other cases", part([cname("WWW.Example.NET.", "A.Example.Net."), cname("a.EXAMPLE.net.", "B.example.NET."), a("b.Example.Net.", "10.0.10.7")])],
+		["letter case: next in other case", part([cname(NAME, "A.Example.Net.")], { next: "a.EXAMPLE.net." })],
+		["DNAME in the authority section beside the CNAME it made", part([cname(NAME, "www.example.org."), a("www.example.org.", "10.0.10.7")], { authorities: [dname("example.net.", "example.org.")] })],
+		["DNAME in the answer beside the CNAME it made", part([dname("example.net.", "example.org."), cname(NAME, "www.example.org."), a("www.example.org.", "10.0.10.7")])],
+		["DNAME with its CNAME, the chain going on, next at its end", part([dname("example.net.", "example.org."), cname(NAME, "www.example.org.")], { next: "www.example.org." })],
+		["RRSIGs beside the CNAMEs and the address (DO set)", part([cname(NAME, A1), rrsig(NAME), cname(A1, B1), rrsig(A1), a(B1, "10.0.10.7"), rrsig(B1)])],
+		["RRSIGs beside a chain with next at its end", part([cname(NAME, A1), rrsig(NAME)], { next: A1 })]
+	];
+	for (const [label, answer] of acceptedRows) {
+		it(`fix2.3.2 accepted: ${label}`, async () => {
+			const env = make();
+			const result = await fill(env, answer, { ...outside, dnssec: { wanted: true, unchecked: false } });
+			expect(result.status).toBe("ok");
+			expect(env.stats.fault).toBe(0);
+		});
+	}
+
+	it("fix2.3.3 a CNAME or ANY question isn't held to one chain: two CNAMEs for one owner, and the records of other owners, go through", async () => {
+		for (const type of [TYPE.CNAME, TYPE.ANY]) {
+			const env = make();
+			const result = await fill(env, part([cname(NAME, A1), cname(NAME, B1), a(C1, "10.0.10.7")]), { ...outside, type });
+			expect(result.status, String(type)).toBe("ok");
+			expect(env.stats.fault).toBe(0);
+		}
+	});
+
+	it("fix2.3.4 a lookup (isolated) with a refused part: a failure, and no counter (section 12.3)", async () => {
+		const env = make();
+		const result = await fill(env, part([cname(B1, C1), cname(NAME, B1)]), { ...outside, isolated: true });
+		expect(result.status).toBe("failed");
+		expect(env.stats.fault).toBe(0);
+	});
+
+	it("fix2.3.5 a record with no string name is a failure and a fault, not a throw out of the call's answer handler", async () => {
+		const env = make();
+		const seen = await unhandledDuring(async () => {
+			const result = await fill(env, part([cname(NAME, A1), { name: 7, type: TYPE.A, class: CLASS.IN, ttl: 60, data: { address: "10.0.10.7" } }]), outside);
+			expect(result.status).toBe("failed");
+		});
+		expect(seen).toEqual([]);
+		expect(env.stats.fault).toBe(1);
+	});
+
+	it("fix2.3.6 an old copy and a refused part: the waiting query gets the old copy as stale, and the refusal is a fault", async () => {
+		const env = make();
+		await fill(env, good("10.0.10.60"), outside);
+		env.clock.advance(61_000);
+		const waiting = ask(env, { ...outside, from: "203.0.113.10" });
+		env.calls.at(-1).done(part([cname(B1, C1), cname(NAME, B1)]));
+		expect(await waiting).toMatchObject({ status: "stale", reason: "failed" });
+		expect(env.stats.fault).toBe(1);
+	});
+});
