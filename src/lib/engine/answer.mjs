@@ -117,7 +117,7 @@ function begin(name) {
 		keep: null,
 		source: "none",
 		pending: null,
-		chain: { links: 0, seen: new Set([name]) },
+		chain: { links: 0, seen: new Set([name]), name },
 		zone: null,
 		steps: []
 	};
@@ -292,7 +292,8 @@ function sideAbove(ctx, found) {
 /**
  * A DS question at a zone's own name (section 6.9), in this order:
  *
- * 1. the next shorter visible zone is hosted and has a node with a delegation there: its DS rrset, or NODATA with its SOA;
+ * 1. the next shorter visible zone is hosted and has a node with a delegation there, and the name isn't below another cut of that
+ *    zone (it has no say there, RFC 1034 section 4.3.2 step 3b): its DS rrset, or NODATA with its SOA;
  * 2. the zone at the name is closed or held: SERVFAIL;
  * 3. the name is on the reserved list, DO is set, the client has recursion and RD: `pending` to the side above;
  * 4. the zone is hosted: NODATA with the zone's own SOA, AA=1, and nobody is asked;
@@ -308,7 +309,7 @@ function dsAtApex(ctx, result, step, found, name) {
 	const parent = parentZone(index, found.key, ctx.lan);
 	if (parent !== null && parent.closed === null && (parent.snapshot.kind === "primary" || parent.snapshot.kind === "secondary")) {
 		const nodes = nodesFor(parent, client);
-		if (Object.hasOwn(nodes, name) && nodes[name].delegation) {
+		if (Object.hasOwn(nodes, name) && nodes[name].delegation && lookup(parent, nodes, name, TYPE_DS).kind !== "cut") {
 			step.zone = parent.key;
 			if (heldFor(parent, client)) {
 				step.found = "held";
@@ -320,7 +321,7 @@ function dsAtApex(ctx, result, step, found, name) {
 			if (ds !== undefined) {
 				step.found = "data";
 				addHosted(result, recordsOf(name, TYPE_DS, ds, true));
-				result.limit = { kind: "answer", name: result.steps[0].name };
+				result.limit = { kind: "answer", name: result.chain.name };
 				return;
 			}
 			step.found = "nodata";
@@ -428,7 +429,7 @@ function anyAt(ctx, result, found, r) {
 	const records = [];
 	for (const type of chosen) records.push(...recordsOf(owner, type, rrsetFor(type), keep));
 	addHosted(result, records);
-	result.limit = { kind: "answer", name: r.wildcard ?? result.steps[0].name };
+	result.limit = { kind: "answer", name: r.wildcard ?? result.chain.name };
 }
 
 /**
@@ -458,10 +459,12 @@ function atHosted(ctx, result, step, found, name) {
 	}
 	if (first) result.aa = true;
 	if (r.wildcard !== null) ctx.wild = true;
+	// The rate limit names a wildcard answer by the wildcard, so random names under one zone share a bucket (6.4, 9.1).
+	if (first && r.wildcard !== null) result.chain.name = r.wildcard;
 	switch (r.kind) {
 		case "data":
 			addHosted(result, recordsOf(r.owner, ctx.type, r.rrset, r.wildcard === null));
-			result.limit = { kind: "answer", name: r.wildcard ?? result.steps[0].name };
+			result.limit = { kind: "answer", name: r.wildcard ?? result.chain.name };
 			return null;
 		case "any":
 			anyAt(ctx, result, found, r);
@@ -475,6 +478,7 @@ function atHosted(ctx, result, step, found, name) {
 		default: {
 			// a CNAME: add it and start again at zone selection with the folded target (RFC 1034 section 4.3.2 step 3a)
 			addHosted(result, recordsOf(r.owner, TYPE_CNAME, r.rrset, r.wildcard === null));
+				result.limit = { kind: "answer", name: result.chain.name };
 			return follow(result, fold(r.rrset.records[0].target));
 		}
 	}
@@ -627,7 +631,7 @@ function copy(result) {
 	return {
 		...result,
 		limit: { ...result.limit },
-		chain: { links: result.chain.links, seen: new Set(result.chain.seen) },
+		chain: { links: result.chain.links, seen: new Set(result.chain.seen), name: result.chain.name },
 		steps: result.steps.map((step) => ({ ...step })),
 		pending: null
 	};
@@ -696,19 +700,69 @@ function showsSigned(part, zone) {
 }
 
 /**
- * The limit of an answer that came from the resolver.
+ * The limit of an answer that came from the resolver. A denial without a SOA is limited by the name asked for (6.4).
  * @param {object} ctx
  * @param {object} result
  * @param {object} part
- * @param {string} name - the last name of the chain
  * @returns {{ kind: string, name: string }}
  */
-function limitOf(ctx, result, part, name) {
+function limitOf(ctx, result, part) {
 	const soa = part.authorities.find((record) => record.type === TYPE_SOA);
-	if (part.rcode === NXDOMAIN) return { kind: "nxdomain", name: soa === undefined ? name : fold(soa.name) };
+	if (part.rcode === NXDOMAIN) return { kind: "nxdomain", name: soa === undefined ? result.steps[0].name : fold(soa.name) };
 	const has = part.answers.some((record) => (ctx.type === TYPE_ANY ? true : ctx.type === TYPE_CNAME ? record.type === TYPE_CNAME : record.type === ctx.type));
-	if (has) return { kind: "answer", name: result.steps[0].name };
-	return { kind: "nodata", name: soa === undefined ? name : fold(soa.name) };
+	if (has) return { kind: "answer", name: result.chain.name };
+	return { kind: "nodata", name: soa === undefined ? result.steps[0].name : fold(soa.name) };
+}
+
+/**
+ * Record that a name was visited: one step per name. A step for the same name as the last one (the pending name the resolver has now
+ * answered) is changed, not repeated.
+ * @param {object} result
+ * @param {string} name
+ * @param {string} found
+ * @param {string|null} zone
+ */
+function visit(result, name, found, zone) {
+	const last = result.steps[result.steps.length - 1];
+	if (last !== undefined && last.name === name) {
+		last.found = found;
+		last.zone = zone;
+	} else result.steps.push({ name, found, zone });
+}
+
+/**
+ * Look at the zone of the pending name again before anything of the resolver's part is used, on every path of `resume`. A query keeps
+ * its generation, and S7 starts over after a stricter change, but nothing here should rest on that. The zone that is there now must be
+ * usable: not disabled, failed or held for this client; for a DS question that was asked of a zone's own route or of the proof's side
+ * above, it must still be the zone at that name, and of the same kind (hosted for the proof, stub or forward for the re-ask).
+ * @param {object} ctx
+ * @param {object} out - changed to the failure when the check fails
+ * @param {object} pending
+ * @param {string} name - folded
+ * @returns {{ zone: object|null }|null} the zone now, or null after a failure
+ */
+function recheck(ctx, out, pending, name) {
+	const zone = findZone(ctx.index, name, { lan: ctx.lan });
+	const dsAt = pending.proof || pending.reply !== null;
+	if (dsAt && (zone === null || zone.key !== name)) {
+		visit(out, name, "gone", null);
+		fail(out, SERVFAIL, null);
+		return null;
+	}
+	if (zone === null) return { zone };
+	if (zone.closed === "disabled") {
+		visit(out, name, "disabled", zone.key);
+		disabled(out);
+		return null;
+	}
+	const kind = zone.closed === null ? zone.snapshot.kind : null;
+	const hostedNow = kind === "primary" || kind === "secondary";
+	if (zone.closed !== null || heldFor(zone, ctx.client) || (dsAt && (pending.proof ? !hostedNow : hostedNow))) {
+		visit(out, name, zone.closed === null ? "held" : "closed", zone.key);
+		notReady(out);
+		return null;
+	}
+	return { zone };
 }
 
 /**
@@ -725,8 +779,8 @@ function endWith(ctx, result, part, records, name) {
 	result.authorities = part.authorities;
 	result.additionals = EMPTY;
 	result.ad = result.ad && part.authenticated === true;
-	result.limit = limitOf(ctx, result, part, name);
-	result.steps.push({ name, found: "resolver", zone: null });
+	result.limit = limitOf(ctx, result, part);
+	visit(result, name, "resolver", null);
 	result.zone = null;
 }
 
@@ -755,15 +809,15 @@ export function resume(generation, client, result, part, options) {
 	const name = fold(pending.question.name);
 	const failure = options.failure ?? FAILURE_TTL;
 
+	// the zone may have changed since the question was put: look at it again, whatever the part says
+	const now = recheck(ctx, out, pending, name);
+	if (now === null) return finishResume(ctx, out, "none");
+
 	if (part === null) {
 		if (pending.proof) {
 			// the proof couldn't be fetched: the zone's own NODATA, with a short TTL, since the client keeps it
-			const zone = findZone(index, name, { lan: ctx.lan });
-			if (zone === null || zone.closed !== null) {
-				fail(out, SERVFAIL, null);
-				return finishResume(ctx, out, "none");
-			}
-			out.steps.push({ name, found: "nodata", zone: zone.key });
+			const zone = now.zone;
+			visit(out, name, "nodata", zone.key);
 			out.zone = zone.key;
 			out.rcode = NOERROR;
 			out.ad = false;
@@ -781,8 +835,8 @@ export function resume(generation, client, result, part, options) {
 		part = pending.reply;
 	} else if (ctx.type === TYPE_DS && pending.reply === null && !pending.proof && ctx.dnssec) {
 		// DS at the top of a stub or forward zone: a signed zone is asked again, above
-		const zone = findZone(index, name, { lan: ctx.lan });
-		if (zone !== null && zone.key === name && zone.closed === null && zone.route !== null && pending.route !== null && pending.route.id === zone.route.id && showsSigned(part, zone.key)) {
+		const zone = now.zone;
+		if (zone !== null && zone.key === name && zone.route !== null && pending.route !== null && pending.route.id === zone.route.id && showsSigned(part, zone.key)) {
 			const above = sideAbove(ctx, zone);
 			if (above !== null) {
 				out.pending = { question: { name, type: ctx.type, class: ctx.cls }, route: above.route, proof: false, reply: part };
@@ -799,6 +853,7 @@ export function resume(generation, client, result, part, options) {
 	// walk the part from the pending name
 	let current = name;
 	const links = [];
+	const targets = [];
 	let cutAt = null;
 	for (const record of part.answers) {
 		if (record.type !== TYPE_CNAME || fold(record.name) !== current) continue;
@@ -810,13 +865,17 @@ export function resume(generation, client, result, part, options) {
 		out.chain.links++;
 		out.chain.seen.add(target);
 		links.push(record);
+		targets.push(target);
 		current = target;
 		if (stops(index, target, { lan: ctx.lan, route: pending.route, type: ctx.type, stats: ctx.stats })) {
 			cutAt = target;
 			break;
 		}
 	}
+	// the names the resolver gave, one step each; the name `walk` goes on with gets its own step there
+	visit(out, name, "resolver", null);
 	if (cutAt !== null) {
+		for (const target of targets.slice(0, -1)) visit(out, target, "resolver", null);
 		// the CNAMEs so far and the RRSIGs that cover them stay; the rest, and the authority section, are dropped
 		const owners = new Set(links.map((record) => fold(record.name)));
 		const kept = part.answers.filter((record) => links.includes(record) || coversCname(record, owners));
@@ -825,11 +884,20 @@ export function resume(generation, client, result, part, options) {
 		out.rcode = NOERROR;
 		end = cutAt;
 	} else if (part.next !== null && part.next !== undefined) {
+		const next = fold(part.next);
+		if (links.length === 0 || next !== current) {
+			// a `next` the chain didn't reach would ask the same question again without a link counted, and so for ever
+			if (ctx.stats !== null) ctx.stats.fault += 1;
+			fail(out, SERVFAIL, null);
+			return finishResume(ctx, out, "none");
+		}
+		for (const target of targets.slice(0, -1)) visit(out, target, "resolver", null);
 		add(out, "answers", part.answers);
 		out.ad = out.ad && part.authenticated === true;
 		out.rcode = NOERROR;
-		end = fold(part.next);
+		end = next;
 	} else {
+		for (const target of targets) visit(out, target, "resolver", null);
 		endWith(ctx, out, part, part.answers, current);
 		return finishResume(ctx, out, "resolver");
 	}
@@ -847,7 +915,8 @@ export function resume(generation, client, result, part, options) {
  */
 function finishResume(ctx, result, source, hosted = false) {
 	result.source = result.rcode === SERVFAIL || result.rcode === REFUSED ? "none" : source;
-	if (hosted) result.aa = true;
+	// AA describes the first owner name: a chain that began outside the zones doesn't get it from the zone that ended it
+	if (hosted && result.chain.links === 0) result.aa = true;
 	if (result.pending === null) {
 		settle(ctx.index, ctx.client, result);
 		brief(ctx.index, ctx.client, result);

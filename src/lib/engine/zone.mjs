@@ -156,8 +156,10 @@ export function parentZone(index, key, lan) {
 /**
  * What a disabled zone answers, in one place. DECISION 1 (section 15) IS OPEN: the user has not yet said whether a switched-off zone
  * answers as if it were absent, with SERVFAIL for everyone, or with SERVFAIL for a private zone only. This stand-in is none of the
- * three. It gives SERVFAIL with extended error 14 (Not Ready) and says nothing about the zone, so it neither gives a private name away
- * nor says that a name doesn't exist. `findZone` only returns a disabled zone to a client that may see it.
+ * three. A name in the zone gets SERVFAIL with extended error 14 (Not Ready), which gives a private name away to nobody and doesn't say
+ * that the name doesn't exist. A name above the zone is not covered: `settle` still answers NXDOMAIN for it (the zone is not in
+ * `above`), which is right under option (a) and wrong under (b) and (c). `findZone` only returns a disabled zone to a client that may
+ * see it.
  * @returns {{ rcode: number, error: { code: number, text: string } }}
  */
 export function disabledAnswer() {
