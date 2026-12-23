@@ -234,7 +234,6 @@ export function createReply({ wire, stats }) {
 			out.fill(0, 6, 11);
 			out[11] = tail ? 1 : 0;
 			if (tail) out.set(tail, body.questionEnd);
-			stats.truncated.size++;
 		} else {
 			out = new Uint8Array(bodyLength + tailLength);
 			out.set(body.bytes);
@@ -272,6 +271,7 @@ export function createReply({ wire, stats }) {
 		putFlags(out, header.id, header.opcode, header.rd, flags, body.aa, truncated, body.rcode);
 		applyCase(out, query, body.nameEnd);
 		putCookie(out, tail, cookie);
+		if (truncated) stats.truncated.size++;
 		return { bytes: out, truncated };
 	}
 

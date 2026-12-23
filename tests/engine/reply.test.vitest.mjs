@@ -556,6 +556,26 @@ describe("S2 reply: error replies", () => {
 		expect(plain.flags.tc).toBe(false);
 	});
 
+	it("2.19 and 2.20 the bare header form is TC=1 with tc, and AA=0 either way", () => {
+		const { reply, stats } = setup();
+		const query = makeQuery();
+		const bare = (extra) => readHeader(reply.error({ query, header: readHeader(query), question: null, rcode: 1, flags: { ra: true, ad: false, cd: false, aa: true }, tail: null, cookie: null, ...extra }));
+		expect(bare({ tc: true })).toMatchObject({ tc: true, aa: false, rcode: 1, counts: { question: 0, answer: 0, authority: 0, additional: 0 } });
+		expect(bare({})).toMatchObject({ tc: false, aa: false });
+		expect(stats).toEqual(zeroStats());
+	});
+
+	it("a truncated join with a bad cookie throws and does not count a truncation", () => {
+		const { reply, stats } = setup();
+		const answers = Array.from({ length: 80 }, (_, i) => a(NAME, `10.0.0.${i + 1}`));
+		const body = reply.body(question, makeResult({ answers }));
+		const tail = reply.tail({ dnssec: false, cookie: true, keepalive: null, error: null, extended: 0, size: 1232 });
+		expect(() => join(reply, makeQuery(), body, { tail, cookie: null, limit: 512 })).toThrow(expect.objectContaining({ code: "BAD_COOKIE" }));
+		expect(stats.truncated.size).toBe(0);
+		expect(join(reply, makeQuery(), body, { tail, cookie: COOKIE, limit: 512 }).truncated).toBe(true);
+		expect(stats.truncated.size).toBe(1);
+	});
+
 	it("2.20 an error reply always has AA=0", () => {
 		const { reply } = setup();
 		for (const extra of [{}, { flags: { ra: true, ad: false, cd: false, aa: true } }, { tc: true }]) {
