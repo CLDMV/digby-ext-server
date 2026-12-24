@@ -330,17 +330,26 @@ row("8.10 several chunks of 60 messages that come before the loop turns: 64 star
 }, { first: { queries: 64, timers: 1 }, queries: 240, replies: 240 });
 
 row("8.10 the same with drains instead of inputs: a stream that says false at every write and drains on the next tick", async () => {
-	const s = await sessionEnv({ policy: OPEN, peer: { water: 1 } });
+	// the stand-in answers inside receive, so each reply is written (and refused) before the next query starts
+	let starts = 0;
+	const engine = {
+		open: ({ send }) => (data) => {
+			starts++;
+			send(wire.encode({ id: (data[0] << 8) | data[1], flags: { qr: true, opcode: 0 }, rcode: 0, questions: [] }), null, null);
+			return undefined;
+		}
+	};
+	const s = await sessionEnv({ policy: OPEN, fake: engine, peer: { water: 1 } });
 	s.far.send(many(200, fast));
-	await ticks(20);
-	const first = { queries: s.counters().queries.tcp, timers: s.clock.pending() };
+	await ticks(300);
+	const first = { queries: starts, timers: s.clock.pending() };
 	let turns = 0;
 	while (s.far.count() < 200 && turns++ < 50) {
 		s.clock.advance(0);
-		await ticks(20);
+		await ticks(300);
 		await settle(3);
 	}
-	return { first, queries: s.counters().queries.tcp, replies: s.far.count() };
+	return { first, queries: starts, replies: s.far.count() };
 }, { first: { queries: 64, timers: 1 }, queries: 200, replies: 200 });
 
 row("8.10 a turn ends after 10 ms as well: an engine that takes 4 ms for each query gets 3 starts, then the timer, and a query long after is answered", async () => {
