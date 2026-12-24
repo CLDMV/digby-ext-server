@@ -238,7 +238,8 @@ function lifetimeOf(answer, info, policy) {
 		// RFC 2308 section 5: a negative answer without a SOA is not cached
 		const soa = answer.authorities.find((record) => record.type === TYPE_SOA);
 		if (soa === undefined) return null;
-		ttl = Math.min(soa.ttl, soa.data.minimum, cache.negative.max);
+		// nothing is kept longer than cache.ttl.max, a "no" included: its SOA would go out with 0 for the rest of the time
+		ttl = Math.min(soa.ttl, soa.data.minimum, cache.negative.max, cache.ttl.max);
 		const cname = lowest(answer.answers.filter((record) => record.type === TYPE_CNAME));
 		if (cname !== null) ttl = Math.min(ttl, cname);
 	}
@@ -263,7 +264,7 @@ function lifetimeOf(answer, info, policy) {
  */
 function capped(answer, info, ttl, most) {
 	const lower = (list, max) => (list.some((record) => record.ttl > max) ? list.map((record) => (record.ttl > max ? { ...record, ttl: max } : record)) : list);
-	const under = ttl !== null && isNegative(answer, info) ? Math.max(0, Math.min(Math.floor(ttl), most)) : most;
+	const under = ttl !== null && isNegative(answer, info) ? Math.max(0, Math.floor(ttl)) : most;
 	const answers = lower(answer.answers, most);
 	const authorities = lower(answer.authorities, under);
 	return answers === answer.answers && authorities === answer.authorities ? answer : { ...answer, answers, authorities };

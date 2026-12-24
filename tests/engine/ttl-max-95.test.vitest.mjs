@@ -225,11 +225,16 @@ describe("digby#95 cache.ttl.max in every stored outside answer", () => {
 		expect(ttls(sent(env, entry).authorities)).toEqual([WEEK]);
 	});
 
-	it("95.19 cache.negative.max above cache.ttl.max: the SOA goes out with cache.ttl.max", () => {
+	it("95.19 cache.negative.max above cache.ttl.max: the no is kept for cache.ttl.max, and its SOA goes out with the time that is left", () => {
 		const env = make({ cache: { ttl: { max: 60 } } });
-		const { entry } = put(env, answerOf([], { rcode: 3, authorities: [soa(DAY, 3600)] }));
-		expect(lifetime(entry)).toBe(3600);
+		const { entry, key } = put(env, answerOf([], { rcode: 3, authorities: [soa(DAY, 3600)] }));
+		expect(lifetime(entry)).toBe(60);
 		expect(ttls(sent(env, entry).authorities)).toEqual([60]);
+		env.clock.advance(59_000);
+		expect(env.cache.fresh(key)).toBe(entry);
+		expect(ttls(sent(env, entry, 59).authorities)).toEqual([1]);
+		env.clock.advance(1_000);
+		expect(env.cache.fresh(key)).toBeNull();
 	});
 });
 
@@ -259,7 +264,7 @@ describe("digby#95 a random run against the rule written out", () => {
 			// one in five has no SOA: no lifetime, and nothing is kept
 			minimum = rand() < 0.2 ? null : pick(rand, from);
 			authorities = minimum === null ? [ns(pick(rand, from))] : [soa(pick(rand, from), minimum), ns(pick(rand, from))];
-			life = minimum === null ? null : Math.min(authorities[0].ttl, minimum, negativeMax, ...link.slice(0, 1).map((record) => record.ttl));
+			life = minimum === null ? null : Math.min(authorities[0].ttl, minimum, negativeMax, max, ...link.slice(0, 1).map((record) => record.ttl));
 		}
 		const age = !life ? 0 : Math.floor(rand() * life);
 		const kind = `${shape}|${max}|${min}|${negativeMax}|${minimum}|${[...answers, ...authorities].map((record) => record.ttl).join(",")}`;
@@ -270,7 +275,7 @@ describe("digby#95 a random run against the rule written out", () => {
 	function judge(env, entry, given, { negative, max, life, age }) {
 		const message = sent(env, entry, age);
 		const want = (records, most) => records.map((record) => Math.max(0, Math.min(record.ttl, most) - age));
-		const under = negative && life !== null ? Math.min(life, max) : max;
+		const under = negative && life !== null ? life : max;
 		const wrong = String(ttls(message.answers)) !== String(want(given.answers, max)) || String(ttls(message.authorities)) !== String(want(given.authorities, under));
 		const above = [...message.answers, ...message.authorities].some((record) => record.ttl > max);
 		return { wrong, above };
