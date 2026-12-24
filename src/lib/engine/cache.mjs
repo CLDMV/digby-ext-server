@@ -18,10 +18,12 @@
  * lifetimes of 8.1, stale copies for 8.3, the size of 21.4, and the encoded body made on first use. Time comes only from
  * the injected clock. The order of use is a ring through the entries, so a hit relinks two entries and leaves the Map alone.
  *
- * An entry may remember what `address` told its call (`asked`, with the zones index it was last checked against, `checked`).
+ * An entry may remember what `address` told its call (`asked`, with a `WeakRef` to the zones index it was last checked against, `checked`).
  * It is used only for a query whose own zones still say exactly the same: otherwise it does not exist for that query.
  * `asked` is null for a call that asked nothing, and an empty list for one that asked too much to note: that answer holds
- * only under the very zones index its call began with.
+ * only under the very zones index its call began with. An answer cut at a zone of ours (`next`) holds only while the query's
+ * `stop` still says that name is ours, or under the very index it was checked against. `checked` is a `WeakRef`: nothing in
+ * the cache keeps a zones index alive.
  */
 
 import { fold, suffixes } from "./names.mjs";
@@ -63,6 +65,15 @@ export function cacheKey({ view, lan, route, dnssec, unchecked, type, name }) {
 }
 
 const NO_CONTEXT = Object.freeze({});
+
+/**
+ * A weak reference to a zones index, or null when there is none. Nothing the cache keeps may hold an index alive.
+ * @param {unknown} zones
+ * @returns {WeakRef<object> | null}
+ */
+function weak(zones) {
+	return zones !== null && typeof zones === "object" ? new WeakRef(zones) : null;
+}
 
 /**
  * What a result of `address(host, from)` says, as one string, or null for no help (section 3.3): the addresses sorted and
@@ -270,27 +281,41 @@ export function createCache({ clock, policy, reply, format, stats }) {
 	}
 
 	/**
-	 * Does an entry that remembers what `address` told its call still hold for this query? One test when it asked nothing, or
-	 * when the query's zones are the ones it was checked against. Otherwise the query's own `address` is asked for each line,
-	 * and the entry is good only when every answer is the same. A good entry is remembered as checked, unless `write` is false.
+	 * Does an entry still hold for this query? Under the very zones index it was checked against, yes, without asking anything.
+	 * Otherwise an answer cut at a zone of ours (`next`) holds only while the query's `stop` still says that name is ours: with no
+	 * `stop` it is not asked, and a `stop` that throws counts as no. Then, when the call asked nothing, it holds; when it asked
+	 * too much to note, it holds for no other zones; else the query's own `address` is asked for each line, and the entry is good
+	 * only when every answer is the same. A good entry is remembered as checked, unless `write` is false.
 	 */
 	function holds(entry, context, write) {
-		if (entry.asked === null) return true;
-		const { zones, address } = context;
-		if (zones !== undefined && entry.checked === zones) return true;
-		// asked too much to note: nobody can compare it, so it holds for no other zones
-		if (entry.asked.length === 0) return false;
-		if (typeof address !== "function") return false;
-		for (const line of entry.asked) {
-			let said;
+		const { zones, address, stop } = context;
+		if (zones !== undefined && entry.checked?.deref() === zones) return true;
+		const next = (entry.answer ?? entry).next ?? null;
+		const cut = next !== null && typeof stop === "function";
+		if (cut) {
+			let ours;
 			try {
-				said = saidOf(address(line.host, line.from));
+				ours = stop(next);
 			} catch {
 				return false;
 			}
-			if (said !== line.said) return false;
+			if (!ours) return false;
 		}
-		if (write && zones !== undefined) entry.checked = zones;
+		if (entry.asked !== null) {
+			// asked too much to note: nobody can compare it, so it holds for no other zones
+			if (entry.asked.length === 0) return false;
+			if (typeof address !== "function") return false;
+			for (const line of entry.asked) {
+				let said;
+				try {
+					said = saidOf(address(line.host, line.from));
+				} catch {
+					return false;
+				}
+				if (said !== line.said) return false;
+			}
+		} else if (!cut) return true;
+		if (write && zones !== undefined) entry.checked = weak(zones);
 		return true;
 	}
 
@@ -405,7 +430,7 @@ export function createCache({ clock, policy, reply, format, stats }) {
 			failure,
 			oversize: false,
 			asked,
-			checked: extra?.zones ?? null,
+			checked: weak(extra?.zones),
 			seq: ++seq,
 			before: null,
 			after: null
@@ -418,14 +443,14 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		/**
 		 * A good entry that has not expired and that holds for the query, or null. Marks it as just used unless `touch` is false.
 		 * @param {string} key
-		 * @param {{ zones?: object, address?: Function, touch?: boolean }} [query] - the query's own zones index and `address`
+		 * @param {{ zones?: object, address?: Function, stop?: Function, touch?: boolean }} [query] - the query's own zones index, `address` and `stop`
 		 * @returns {object | null}
 		 */
-		fresh(key, { zones, address, touch = true } = NO_CONTEXT) {
+		fresh(key, { zones, address, stop, touch = true } = NO_CONTEXT) {
 			if (closed) return null;
 			const entry = entries.get(key);
 			if (entry === undefined || entry.failure !== null || clock.now() >= entry.expires) return null;
-			if (!holds(entry, { zones, address }, touch)) return null;
+			if (!holds(entry, { zones, address, stop }, touch)) return null;
 			if (touch) {
 				unlink(entry);
 				append(ring, entry);
@@ -441,11 +466,11 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		 * too large or can't be encoded turns out there and is not kept as stale (section 7.3). A peek (`touch` false) marks
 		 * nothing, writes nothing, makes nothing and counts nothing.
 		 * @param {string} key
-		 * @param {{ zones?: object, address?: Function, touch?: boolean }} [query]
+		 * @param {{ zones?: object, address?: Function, stop?: Function, touch?: boolean }} [query]
 		 * @returns {{ state: "fresh" | "failure" | "stale", entry: object } | null}
 		 */
-		lookup(key, { zones, address, touch = true } = NO_CONTEXT) {
-			const entry = find(key, touch, { zones, address });
+		lookup(key, { zones, address, stop, touch = true } = NO_CONTEXT) {
+			const entry = find(key, touch, { zones, address, stop });
 			if (entry === null) return null;
 			if (clock.now() < entry.expires) return { state: entry.failure === null ? "fresh" : "failure", entry };
 			if (entry.failure !== null) return null;
@@ -460,14 +485,14 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		},
 
 		/**
-		 * Does an entry still hold for a query with these zones and this `address`? For the engine, after a wait, for the
+		 * Does an entry still hold for a query with these zones, this `address` and this `stop`? For the engine, after a wait, for the
 		 * parts of a chain it holds. A good entry is remembered as checked against the zones.
 		 * @param {object} entry
-		 * @param {{ zones?: object, address?: Function }} query
+		 * @param {{ zones?: object, address?: Function, stop?: Function }} query
 		 * @returns {boolean}
 		 */
-		check(entry, { zones, address }) {
-			return holds(entry, { zones, address }, true);
+		check(entry, { zones, address, stop }) {
+			return holds(entry, { zones, address, stop }, true);
 		},
 
 		/**
@@ -518,13 +543,13 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		 * @param {string} key
 		 * @param {object} info
 		 * @param {{ code: number } | null} error - the extended error to send again while the failure is remembered
-		 * @param {{ asked?: object[] | null, zones?: object | null, address?: Function }} [call] - the starter's own
+		 * @param {{ asked?: object[] | null, zones?: object | null, address?: Function, stop?: Function }} [call] - the starter's own
 		 * @returns {object} the entry that now stands for the key
 		 */
 		fail(key, info, error, call) {
 			const now = clock.now();
 			const old = entries.get(key);
-			if (old !== undefined && old.failure === null && now < end(old) && holds(old, { zones: call?.zones, address: call?.address }, true)) {
+			if (old !== undefined && old.failure === null && now < end(old) && holds(old, { zones: call?.zones, address: call?.address, stop: call?.stop }, true)) {
 				if (now >= old.expires) old.retry = now + current.stale.retry;
 				return old;
 			}

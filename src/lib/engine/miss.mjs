@@ -56,11 +56,11 @@ function stale(entry, reason) {
  * The client gets SERVFAIL, with an extended error when there is one.
  * @param {{ code: number } | null} error
  * @param {string} reason
- * @param {object} [more] - `code`, `message` and `cached`
+ * @param {object} [more] - `code`, `message`, `cached` and `zones`: the zones index the failed call began with, null when there is none
  * @returns {object}
  */
 function failed(error, reason, more = {}) {
-	return { status: "failed", error, reason, code: more.code ?? null, message: more.message ?? null, cached: more.cached ?? null };
+	return { status: "failed", error, reason, code: more.code ?? null, message: more.message ?? null, cached: more.cached ?? null, zones: more.zones ?? null };
 }
 
 /**
@@ -286,7 +286,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 	 * look moves nothing in the use order, makes no body and removes nothing.
 	 */
 	function look(waiter) {
-		const found = cache.lookup(waiter.key, { zones: waiter.zones, address: waiter.asker, touch: !waiter.isolated });
+		const found = cache.lookup(waiter.key, { zones: waiter.zones, address: waiter.asker, stop: waiter.stop, touch: !waiter.isolated });
 		return found === null || found.state === "failure" ? null : found;
 	}
 
@@ -306,8 +306,8 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 		}
 	}
 
-	/** What a waiter gets when the call failed. */
-	function failure(waiter, why) {
+	/** What a waiter gets when the call failed. `zones` is the index the call began with. */
+	function failure(waiter, why, zones) {
 		const { code, error, message } = why;
 		const found = look(waiter);
 		if (found !== null && found.state === "fresh") return ok(found.entry);
@@ -318,10 +318,10 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 				const now = clock.now();
 				cached = { age: Math.floor((now - found.entry.stored) / 1000), expired: Math.floor((now - found.entry.expires) / 1000) };
 			}
-			return failed(error, "failed", { code, message, cached });
+			return failed(error, "failed", { code, message, cached, zones });
 		}
 		if (found !== null) return stale(found.entry, "failed");
-		return failed(error, "failed", { code, message });
+		return failed(error, "failed", { code, message, zones });
 	}
 
 	/** The query's own deadline is here while its call runs: the copy there is, else SERVFAIL with extended error 22 (L1). */
@@ -360,7 +360,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 		if (outcome.abort) call.controller.abort();
 		// null: asked nothing. An empty list: asked too much to note, which `cache.check` takes for no other zones.
 		const asked = call.overflow || call.asked.size > 0 ? [...call.asked.values()] : null;
-		const detail = { asked, zones: call.zones, address: call.address };
+		const detail = { asked, zones: call.zones, address: call.address, stop: call.stop };
 		let entry = null;
 		let faulted = outcome.faulted === true;
 		// Whatever the cache throws, the queries waiting on this call get their result (stale answer or failure) and the fault is counted once.
@@ -393,16 +393,16 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 		call.waiters.clear();
 		for (const waiter of waiters) {
 			if (outcome.closing) settle(waiter, failed(null, "closed"));
-			else settle(waiter, entry !== null ? ok(entry) : answerFor(waiter, outcome.why));
+			else settle(waiter, entry !== null ? ok(entry) : answerFor(waiter, outcome.why, call.zones));
 		}
 	}
 
 	/** What a waiter gets when the call has no good entry: its failure, and a failure of `failure` itself is no reason to leave it waiting. */
-	function answerFor(waiter, why) {
+	function answerFor(waiter, why, zones) {
 		try {
-			return failure(waiter, why);
+			return failure(waiter, why, zones);
 		} catch {
-			return failed(why.error, "failed", { code: why.code, message: why.message });
+			return failed(why.error, "failed", { code: why.code, message: why.message, zones });
 		}
 	}
 
@@ -462,6 +462,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 			strict,
 			zones,
 			address,
+			stop,
 			starter: client.address ?? "",
 			controller,
 			waiters: new Set(),
@@ -519,7 +520,12 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 	 * Resolves to one of:
 	 * - `{ status: "ok", entry }`: a good answer, from the call or one the query joined, or a fresh one the cache has
 	 * - `{ status: "stale", entry, error, reason }`: the expired copy, in the place of a failure (section 8.3)
-	 * - `{ status: "failed", error, reason, code, message, cached }`: SERVFAIL; `error` is the extended error or null
+	 * - `{ status: "failed", error, reason, code, message, cached, zones }`: SERVFAIL; `error` is the extended error or null. `zones` is
+	 *   the zones index the failed call began with, or null when the failure has none (a limit, the deadline, closed). A failure that
+	 *   is found again in the cache (`reason: "stored"`) carries the index of the query that found it: `cache.lookup` has just checked
+	 *   what `address` told the failed call against that query's own zones, so for those lines it is as good for them as a call that
+	 *   began under them. (A failure keeps no record of `stop`.) A caller that counts a failure only when `zones` is the index of now
+	 *   (a null `zones` counts as the index of now) therefore counts a stored one, and asks again for a failure that a call began under older zones gave.
 	 * - `{ status: "busy" }`: 20 lookups are waiting already. It is its own status, not a failure, because the caller
 	 *   (`lookup`) has to tell "the resolver is saturated" from "the resolver failed" and a failure would be cached
 	 *
@@ -529,7 +535,12 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 	 *
 	 * A call is owned by the query that starts it: `stop` and `address` of a joined call are the starter's, which is sound
 	 * because the key carries the view, the LAN flag and the route that decide what they return, and because a query joins
-	 * only a call that has the same `strict`. The zones can still differ: an ordinary edit gives a new index and leaves
+	 * only a call that has the same `strict`. The `stop` goes to the cache with the `address`: an answer cut at a zone of ours
+	 * holds only while it still says yes. The cache keeps no zones index of the call (only a weak reference), and the result of a
+	 * failed call carries the index it began with, never the call. The resolver is given the caller's own `stop` and a wrapper of
+	 * its `address`: a resolver that keeps them after the call keeps what they close over.
+	 *
+	 * The zones can still differ: an ordinary edit gives a new index and leaves
 	 * `strict` as it is. So the caller must ask `cache.check` with its own zones after EVERY `fetch`, before it uses the
 	 * entry. `dnssec` and the client fields are not part of the first signature of 8.2 and belong there: the call needs the
 	 * DO and CD bits, and the limits need the client's address and whether it is internal.
@@ -560,7 +571,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 		let found = null;
 		let faulted = false;
 		try {
-			found = cache.lookup(key, { zones, address: args.address, touch: !isolated });
+			found = cache.lookup(key, { zones, address: args.address, stop: args.stop, touch: !isolated });
 		} catch {
 			if (!isolated) {
 				faulted = true;
@@ -568,7 +579,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 			}
 		}
 		if (found !== null && found.state === "fresh") return Promise.resolve(ok(found.entry));
-		if (found !== null && found.state === "failure") return Promise.resolve(failed(found.entry.failure.error, "stored"));
+		if (found !== null && found.state === "failure") return Promise.resolve(failed(found.entry.failure.error, "stored", { zones }));
 		const old = found === null ? null : found.entry;
 		// a failure has just been seen for this copy: send it again, without a call (section 8.3 step 3)
 		if (old !== null && !isolated && old.retry > now) return Promise.resolve(stale(old, "retry"));
@@ -600,6 +611,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 				address,
 				zones,
 				asker: args.address,
+				stop: args.stop,
 				deadline,
 				done: false,
 				faulted,
