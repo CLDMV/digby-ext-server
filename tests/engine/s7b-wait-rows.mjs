@@ -564,6 +564,20 @@ row(
 );
 
 row(
+	"7.58 (f) the call times out after an edit of what it asked: SERVFAIL at 4 s that still says why, with no second call",
+	async () => {
+		const api = await env({ index: nsAt(53), ...askingNs });
+		api.ask(ask(WWWNET));
+		api.push(nsAt(54));
+		// the call and the question end at the same moment, and the call's failure belongs to the zones of before the edit
+		api.clock.advance(4000);
+		await settle();
+		return [short(api.last()), api.calls.length, api.engine.status().pending.total];
+	},
+	["2 [22]", 1, 0]
+);
+
+row(
 	"7.58 (e) a cut with 64 name servers with long names: what `address` was told is noted as the route's kind and zone, not the route",
 	async () => {
 		const names = Array.from({ length: 64 }, (_, i) => `n${i}.${"a".repeat(60)}.${"b".repeat(60)}.example.net.`);

@@ -389,9 +389,11 @@ row(
 		const other = () => hosted("example.org.", { "b.example.org.": alias(NEW) });
 		const api = await env({ zones: [other(), zoneNew()] });
 		const there = await asks(api, ask("b.example.org."));
+		// the second and third question took the stored body, so there was one to carry over
+		const { hit } = api.counters().bodies;
 		api.push(indexOf([other()]));
 		const gone = await asks(api, ask("b.example.org."));
-		return { there, gone, asked: api.asked() };
+		return { there, hit, gone, asked: api.asked() };
 	},
-	{ there: HOSTED, gone: PUBLIC, asked: [NEW] }
+	{ there: HOSTED, hit: 2, gone: PUBLIC, asked: [NEW] }
 );
