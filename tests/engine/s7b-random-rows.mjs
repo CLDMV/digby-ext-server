@@ -16,8 +16,13 @@
 /**
  * @fileoverview Row 7.56 of the query engine (CLDMV/digby#13, slice S7b), the main proof: many clients ask ONE engine, which shares
  * one cache and one set of running calls between them, while the zones and views change. Every reply is compared, at the moment it is
- * sent, with what a fresh engine under the snapshots of that moment answers, TTLs aside. The fresh engine is the only reference. The
- * same run is then made with each of five faults built into a copy of the engine, and each has to be noticed.
+ * sent, with what a fresh engine under the snapshots of that moment answers, TTLs and extended errors aside. The same run is then made with
+ * each of five faults built into a copy of the engine, and each has to be noticed. Two of them ("a check without stop" and "the LAN
+ * not in the key") have a scenario of their own for when the random worlds miss them, judged by one expected record or response code
+ * and not by a fresh engine.
+ *
+ * A SERVFAIL where the fresh engine answers is not counted as a wrong reply: it is listed by its extended error, and only 22 (the
+ * time-out) is accepted.
  *
  * Two things are kept out of the comparison, both by decision: a stored failure (no call fails here), and an answer from a server
  * that public DNS named and a zone later covers (the one server the resolver asks `address` about is always in a hosted zone).
