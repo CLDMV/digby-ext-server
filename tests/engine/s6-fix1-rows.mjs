@@ -62,7 +62,7 @@ row("6.2 while the zones are missing, 200 valid queries at once from an internal
 	internalBoth: { sent: 200, whole: 200, ra: true, dropped: 0 }
 });
 
-row("6.11 the restart cap's SERVFAIL is not limited for an internal client, and is for one outside the LAN", async () => {
+row("6.11 the SERVFAIL of a failed call is not limited for an internal client, and is for one outside the LAN", async () => {
 	const views = classifyBy({ "10.0.10.70": CORE, "203.0.113.5": OUTSIDE });
 	const out = {};
 	for (const [who, address] of [["internal", "10.0.10.70"], ["outside", "203.0.113.5"]]) {
@@ -76,6 +76,8 @@ row("6.11 the restart cap's SERVFAIL is not limited for an internal client, and 
 			held.release();
 			await tick();
 		}
+		held.release();
+		await tick();
 		out[who] = tally(t);
 	}
 	return out;

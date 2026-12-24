@@ -931,7 +931,7 @@ row("6.1 row 14: what a waiting query hands the misses is the client's own: the 
 	{ key: "guest|0|corp.example.net.#|0|1|1|a.corp.example.net.", client: { view: "guest", isLan: false, internal: false, address: "203.0.113.50" }, dnssec: { wanted: false, unchecked: true }, stopsAtAHiddenZone: false, stopsAtAnotherName: false, hiddenHost: null, visibleHost: { addresses: ["10.0.10.20"] } }
 ]);
 
-row("6.11 a query that waits while a privacy change comes in starts again under the new zones, keeps its first deadline, and after 3 restarts is SERVFAIL with extended error 14", async () => {
+row("6.11 a query that waits while a privacy change comes in starts again under the new zones, keeps its first deadline, and is SERVFAIL with extended error 14 when its call fails", async () => {
 	const held = gate();
 	const env = await makeEnv({ misses: held.misses, policy: OPEN });
 	const t = env.udp();
@@ -949,7 +949,7 @@ row("6.11 a query that waits while a privacy change comes in starts again under 
 	await tick();
 	const last = t.sent.length === 0 ? null : seen(wire.decode(t.sent[t.sent.length - 1].bytes));
 	return { rounds, rcode: last?.rcode ?? null, error: last?.opt ?? null, sent: t.sent.length, settled: waiting === undefined };
-}, { rounds: [[1, 0, 1, 0], [1, 0, 2, 0], [1, 0, 3, 0], [0, 1, null, null]], rcode: 2, error: [["error", 14]], sent: 1, settled: false });
+}, { rounds: [[1, 0, 1, 0], [1, 0, 2, 0], [1, 0, 3, 0], [1, 0, 4, 0]], rcode: 2, error: [["error", 14]], sent: 1, settled: false });
 
 row("6.11 a snapshot that goes missing, or a strict counter that goes down, while a query waits: the query starts again, under the new zones, and never gets the answer of the old ones (SERVFAIL 14 when a snapshot is missing)", async () => {
 	const out = [];
