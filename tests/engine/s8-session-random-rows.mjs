@@ -180,7 +180,10 @@ export async function world(seed, module) {
 				return `x${s.n}`;
 			}
 			if (roll < 0.9) {
-				env.clock.advance(chance(0.5) ? 0 : 300);
+				const far = chance(0.5) ? 0 : 300;
+				env.clock.advance(far);
+				// a quiet gap of 10 ms or more ends a turn: the next start begins a new one
+				if (far > 0) for (const t of sessions) t.turnStarts = 0;
 				return "t";
 			}
 			return "w";

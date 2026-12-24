@@ -376,13 +376,10 @@ row("8.10 a turn ends after 10 ms as well: an engine that takes 4 ms for each qu
 	const all = { starts, replies: s.far.count() };
 	env.clock.advance(5000);
 	s.far.send(many(1, (i) => fast(100 + i)));
-	let late = 0;
-	while (s.far.count() < 31 && late++ < 5) {
-		await settle(3);
-		s.clock.advance(100);
-	}
-	return { first, all, late: { replies: s.far.count(), maxWaits: late <= 2 } };
-}, { first: { starts: 3, timers: 1 }, all: { starts: 30, replies: 30 }, late: { replies: 31, maxWaits: true } });
+	await settle(3);
+	// no timer hop: it is answered at once
+	return { first, all, late: { replies: s.far.count(), timers: s.clock.pending() } };
+}, { first: { starts: 3, timers: 1 }, all: { starts: 30, replies: 30 }, late: { replies: 31, timers: 0 } });
 
 row("8.5 the client ends with a slow question open on a stream that is not half-open: the late answer arrives, then the stream ends", async () => {
 	const h = held();
