@@ -21,8 +21,10 @@
  */
 
 import { bytesOf, edns, makeEnv } from "../helpers/engine-env.mjs";
+import { Duplex } from "node:stream";
 import { readPolicy } from "../../src/lib/engine/policy.mjs";
-import { big, bigZones, fast, framed, held, joined, peer, sessionEnv, settle, slow, tick, until, withPrefix, wire } from "../helpers/session-env.mjs";
+import { createSession } from "../../src/lib/engine/session.mjs";
+import { big, bigZones, fast, framed, from, held, joined, peer, sessionEnv, settle, slow, TO, tick, until, withPrefix, wire } from "../helpers/session-env.mjs";
 
 const OPEN = { rrl: { rate: 0 } };
 
@@ -418,6 +420,70 @@ row("8.5 the client ends with a slow question open on a stream that is not half-
 	await drain(h, s, () => s.far.state.ended);
 	return { before, replies: s.far.count(), dropped: s.counters().dropped.send, atEnd: s.far.state.atEnd };
 }, { before: { ended: false, destroyed: false }, replies: 1, dropped: 0, atEnd: 1 });
+
+/** A session on a plain stream that has no listener of its own, over a real engine. */
+async function bare(stream) {
+	const env = await makeEnv({ policy: OPEN });
+	const session = createSession({ stream, from: from(50), to: TO, listener: "lan", engine: env.engine, wire, policy: () => readPolicy(OPEN), timers: env.clock.timers, clock: env.clock });
+	return { env, session };
+}
+const plain = () => new Duplex({ read() {}, write: (chunk, encoding, callback) => callback() });
+
+row("P3 an error on the stream after the session let go is not an uncaught exception, also when the stream has no listener of its own", async () => {
+	const stream = plain();
+	const { session } = await bare(stream);
+	const failures = [];
+	const onException = (error) => failures.push(String(error));
+	process.on("uncaughtException", onException);
+	try {
+		session.close();
+		await settle();
+		stream.emit("error", new Error("late"));
+		await settle();
+	} finally {
+		process.off("uncaughtException", onException);
+	}
+	return { failures, size: session.size() };
+}, { failures: [], size: { unanswered: 0, list: 0, timers: 0, stream: false } });
+
+row("P3 a stream whose allowHalfOpen can't be set still gets a session that answers", async () => {
+	const stream = plain();
+	Object.defineProperty(stream, "allowHalfOpen", {
+		get: () => false,
+		set() {
+			throw new Error("read only");
+		}
+	});
+	const written = [];
+	stream.write = (chunk) => (written.push(Buffer.from(chunk)), true);
+	await bare(stream);
+	stream.push(Buffer.from(framed({ id: 4, name: "www.example.com." })));
+	await until(() => written.length === 1);
+	return { replies: written.length, id: (written[0][2] << 8) | written[0][3] };
+}, { replies: 1, id: 4 });
+
+row("P3 a stream whose read() throws: the session does not throw out of the event, and a later close lets go", async () => {
+	const stream = plain();
+	const read = stream.read.bind(stream);
+	// the stream's own read(0) goes through; the session's read() with no argument throws
+	stream.read = (...args) => {
+		if (args.length === 0) throw new Error("read failed");
+		return read(...args);
+	};
+	const { session } = await bare(stream);
+	const failures = [];
+	const onException = (error) => failures.push(String(error));
+	process.on("uncaughtException", onException);
+	try {
+		stream.push(Buffer.from(framed({ id: 4, name: "www.example.com." })));
+		await settle();
+		session.close();
+		await settle();
+	} finally {
+		process.off("uncaughtException", onException);
+	}
+	return { failures, size: session.size() };
+}, { failures: [], size: { unanswered: 0, list: 0, timers: 0, stream: false } });
 
 row("P9 close() destroys the stream, drops the list and leaves nothing behind", async () => {
 	const h = held();
