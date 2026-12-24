@@ -381,6 +381,32 @@ row("8.10 a turn ends after 10 ms as well: an engine that takes 4 ms for each qu
 	return { first, all, late: { replies: s.far.count(), timers: s.clock.pending() } };
 }, { first: { starts: 3, timers: 1 }, all: { starts: 30, replies: 30 }, late: { replies: 31, timers: 0 } });
 
+row("8.10 an engine that takes 12 ms for each query gets one start in a turn: its own time is not a quiet gap", async () => {
+	const env = await makeEnv({ policy: OPEN });
+	let starts = 0;
+	// the number of starts at each moment the session arms its next-turn timer
+	const marks = [];
+	const set = env.clock.timers.set;
+	env.clock.timers.set = (fn, ms) => {
+		if (ms === 0) marks.push(starts);
+		return set(fn, ms);
+	};
+	const engine = {
+		open: ({ send }) => (data) => {
+			starts++;
+			env.clock.advance(12);
+			send(wire.encode({ id: (data[0] << 8) | data[1], flags: { qr: true, opcode: 0 }, rcode: 0, questions: [] }), null, null);
+			return undefined;
+		}
+	};
+	const s = await sessionEnv({ policy: OPEN, env, fake: engine });
+	s.far.send(many(10, fast));
+	await settle();
+	s.clock.advance(100);
+	await settle(3);
+	return { marks, starts, replies: s.far.count() };
+}, { marks: [1, 2, 3, 4, 5, 6, 7, 8, 9], starts: 10, replies: 10 });
+
 row("8.5 the client ends with a slow question open on a stream that is not half-open: the late answer arrives, then the stream ends", async () => {
 	const h = held();
 	const s = await sessionEnv({ policy: OPEN, misses: h.misses, peer: { allowHalfOpen: false } });
