@@ -409,6 +409,70 @@ row("8.10 an engine that takes 12 ms for each query gets one start in a turn: it
 	return { marks, starts, replies: s.far.count() };
 }, { marks: [1, 2, 3, 4, 5, 6, 7, 8, 9], starts: 10, replies: 10 });
 
+/** A session whose clock can move without its timers: `late.ms` is time that passed while the event loop did not turn. */
+async function busy(engine, peerOptions = {}) {
+	const env = await makeEnv({ policy: OPEN });
+	const late = { ms: 0 };
+	const far = peer(peerOptions);
+	createSession({ stream: far.stream, from: from(50), to: TO, listener: "lan", engine: engine(late), wire, policy: () => readPolicy(OPEN), timers: env.clock.timers, clock: { now: () => env.clock.now() + late.ms } });
+	return { far, clock: env.clock, late };
+}
+
+row("8.10 answers that take 12 ms each after receive returned are no quiet gap: four chunks of 60 come before the loop turns, only the first 60 start, then the timer", async () => {
+	let starts = 0;
+	const s = await busy((late) => ({ open: () => () => (starts++, Promise.resolve().then(() => { late.ms += 12; })) }));
+	for (let i = 0; i < 4; i++) {
+		s.far.send(many(60, fast));
+		await ticks(300);
+	}
+	const first = { starts, timers: s.clock.pending() };
+	for (let i = 0; i < 20 && starts < 240; i++) {
+		s.clock.advance(0);
+		await settle(3);
+	}
+	return { first, starts };
+}, { first: { starts: 60, timers: 1 }, starts: 240 });
+
+row("8.10 a drain is no new input: 12 ms of another connection's work before a drain begin no new turn: the second start is the turn's last, then the timer", async () => {
+	let starts = 0;
+	const engine = (late) => ({
+		open: ({ send }) => (data) => {
+			starts++;
+			send(wire.encode({ id: (data[0] << 8) | data[1], flags: { qr: true, opcode: 0 }, rcode: 0, questions: [] }), null, null);
+			process.nextTick(() => { late.ms += 12; });
+			return undefined;
+		}
+	});
+	const s = await busy(engine, { water: 1 });
+	s.far.send(many(200, fast));
+	await ticks(1000);
+	return { starts, timers: s.clock.pending() };
+}, { starts: 2, timers: 1 });
+
+row("8.10 the time a start took is no quiet gap: four single queries of 12 ms before the loop turns, one start, then the timer", async () => {
+	let starts = 0;
+	const s = await busy((late) => ({ open: () => () => { starts++; late.ms += 12; } }));
+	for (let i = 0; i < 4; i++) {
+		s.far.send(many(1, fast));
+		await ticks(20);
+	}
+	return { starts, timers: s.clock.pending() };
+}, { starts: 1, timers: 1 });
+
+row("8.10 the quiet gap is 10 ms: a query 9 ms after a full turn waits for the timer, one 10 ms after it starts at once", async () => {
+	const after = async (ms) => {
+		let starts = 0;
+		const s = await busy(() => ({ open: () => () => void starts++ }));
+		s.far.send(many(64, fast));
+		await settle(3);
+		s.late.ms += ms;
+		s.far.send(many(1, fast));
+		await settle(3);
+		return { starts, timers: s.clock.pending() };
+	};
+	return { nine: await after(9), ten: await after(10) };
+}, { nine: { starts: 64, timers: 1 }, ten: { starts: 65, timers: 0 } });
+
 row("8.5 the client ends with a slow question open on a stream that is not half-open: the late answer arrives, then the stream ends", async () => {
 	const h = held();
 	const s = await sessionEnv({ policy: OPEN, misses: h.misses, peer: { allowHalfOpen: false } });

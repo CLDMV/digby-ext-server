@@ -71,8 +71,8 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 	// messages started since the next-turn timer last ran; nothing else resets it, since several inputs or drains can come in one turn of the event loop
 	let turn = 0;
 	let turnStarted = 0;
-	// when the last start ended (after `receive` returned, so a slow answer's own time is not a quiet gap): a connection that was quiet
-	// for SPAN begins a new turn, so a query long after the last one does not wait for the timer. Time spent in framing counts as quiet too.
+	// when this session last did anything: a start ended (after `receive` returned) or an answer settled, so the time either took is not a
+	// quiet gap. Only new input that finds the connection quiet for SPAN begins a turn without the timer; an answer or a drain never does.
 	let lastStart = 0;
 	let again = false;
 	let nextTimer = null;
@@ -176,6 +176,7 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 
 	function settled() {
 		unanswered--;
+		lastStart = now();
 		if (!dead) pump();
 	}
 
@@ -209,7 +210,6 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 		while (!dead) {
 			if (listLength() > 0) {
 				if (nextTimer !== null || !canStart()) break;
-				if (turn > 0 && nextTimer === null && now() - lastStart >= SPAN) turn = 0;
 				if (turn === 0) turnStarted = now();
 				if (turn >= TURN || (turn > 0 && now() - turnStarted >= SPAN)) {
 					nextTimer = timers.set(() => {
@@ -243,6 +243,7 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 	}
 
 	function onReadable() {
+		if (nextTimer === null && now() - lastStart >= SPAN) turn = 0;
 		pump();
 	}
 
