@@ -162,6 +162,11 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 	/** @param {boolean} begins - the call comes from an event that begins a turn, not from an answer */
 	function pump(begins) {
 		if (dead) return;
+		// a stream that was destroyed starts nothing, whether or not its 'close' has come yet
+		if (stream.destroyed) {
+			teardown();
+			return;
+		}
 		if (begins) turn = 0;
 		if (pumping) {
 			again = true;
@@ -234,6 +239,13 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 		teardown();
 	}
 
+	/** An error: let go, and destroy the stream too, which a stream that does not destroy itself would not. */
+	function onError() {
+		const target = stream;
+		teardown();
+		if (target !== null) target.destroy();
+	}
+
 	/** The end of a session that was answered in full: end the stream and let go of it. */
 	function finish() {
 		if (finished) return;
@@ -265,7 +277,7 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 			target.off("end", onEnd);
 			target.off("drain", onDrain);
 			target.off("close", onClose);
-			target.off("error", onClose);
+			target.off("error", onError);
 			// an error after we let go is the stream's business, not an unhandled one
 			if (target.listenerCount("error") === 0) target.on("error", noop);
 		}
@@ -275,7 +287,7 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 	stream.on("end", onEnd);
 	stream.on("drain", onDrain);
 	stream.on("close", onClose);
-	stream.on("error", onClose);
+	stream.on("error", onError);
 	pump(true);
 
 	return {
