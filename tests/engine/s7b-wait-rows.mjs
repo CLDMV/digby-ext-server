@@ -260,7 +260,8 @@ const EDITS = () => {
 	const stripped = (nodes) => hosted("lan.example.com.", both, { stripped: { all: { nodes } } });
 	const { [NS1]: gone, ...rest } = withStripped.variants.all.nodes;
 	void gone;
-	const parent = () => hosted("example.com.", { [NS1]: host("10.0.10.53") });
+	// `lan.example.com.` is an empty non-terminal of the parent, as in a compiled zone: without it the name server isn't found
+	const parent = () => hosted("example.com.", { "lan.example.com.": ent(), [NS1]: host("10.0.10.53") });
 	return {
 		tagged: [[lanZone(both)], [lanZone(x, { variants: { lan: { nodes: { [NS1]: host("10.0.10.53") } } } })]],
 		madePrivate: [[stripped({ ...apexOnly, ...withStripped.variants.all.nodes })], [stripped(rest)]],

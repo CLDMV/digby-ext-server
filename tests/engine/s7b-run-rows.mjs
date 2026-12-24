@@ -385,10 +385,12 @@ row(
 row(
 	"7.25 a body stored for a hosted alias into a zone isn't used once the zone is gone",
 	async () => {
-		const api = await env({ zones: [site({ "b.example.com.": alias(NEW) }), zoneNew()] });
-		const there = await asks(api, ask("b.example.com."));
-		api.push(indexOf([site({ "b.example.com.": alias(NEW) })]));
-		const gone = await asks(api, ask("b.example.com."));
+		// the alias is in a zone that is no parent of the one that goes: under `example.com.` the target would then be that zone's NXDOMAIN
+		const other = () => hosted("example.org.", { "b.example.org.": alias(NEW) });
+		const api = await env({ zones: [other(), zoneNew()] });
+		const there = await asks(api, ask("b.example.org."));
+		api.push(indexOf([other()]));
+		const gone = await asks(api, ask("b.example.org."));
 		return { there, gone, asked: api.asked() };
 	},
 	{ there: HOSTED, gone: PUBLIC, asked: [NEW] }
