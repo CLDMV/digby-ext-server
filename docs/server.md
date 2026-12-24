@@ -115,6 +115,36 @@ After every wait the question is worked out again from the top: the client is cl
 
 **Deleting a zone, creating one, or making a private zone public again** can take a while to be seen: a device that was told a name doesn't exist may believe it for up to 3 hours.
 
+## Names that never leave your network
+
+Some names mean something only inside a network. Digby answers them itself and never asks an outside server about them (CLDMV/digby#72):
+
+| Names | The answer |
+|---|---|
+| reverse lookups of private addresses (10/8, 172.16/12, 192.168/16), of 100.64/10, 169.254/16, 0/8, 127/8, the documentation ranges and 255.255.255.255, of the IPv6 addresses `::`, `::1`, fd00::/8, fe80::/10 and 2001:db8::/32; `home.arpa.`, `service.arpa.`, `test.` | the name itself exists and has a SOA and an NS; every name below it doesn't exist |
+| `localhost.` and every name below it | 127.0.0.1 and `::1` |
+| `invalid.`, `onion.`, `local.` and every name below them | doesn't exist |
+| `resolver.arpa.` | it and every name below it exist; only the name itself has records (SOA and NS) |
+
+A name below `*.localhost.` or `*.resolver.arpa.` itself, such as `a.*.localhost.`, follows the wildcard rules and does not exist.
+
+The list is in `src/lib/engine/reserved.mjs`. Records of a built-in zone have a TTL of 60 seconds. SOA at `localhost.` gets an answer where RFC 6761 wants a negative one, which does no harm. A device that may not use recursion is refused these names, as it is every name that isn't yours.
+
+**Your own zones win.** A stored zone at, above or below one of these names answers for the names in it, whether it is hosted, forward or stub; one that failed or is being changed gives SERVFAIL, and the name still stays inside. A forward zone `in-addr.arpa.` takes every private IPv4 reverse lookup to its servers; the IPv6 ones are under `ip6.arpa.`. **A zone `.` never wins**, a hosted root included: somebody whose own root delegates one of these names needs a zone for that name too. Nor does Digby take from your root the address of a name server named under one of them, so such a server needs a stored zone for its name. DS records are the exception: where your own root delegates exactly such a name, a device that may use recursion gets its DS record answered from your root (not for `local.`, `onion.` or `invalid.`), and see the last paragraph of this section. A private zone does not exist for devices outside the network: they get what they would get without it. An alias that leads to one of these names, from a zone of yours or from an outside server, is answered by Digby too, unless a zone of yours other than `.` covers the target.
+
+**If your router knows your devices,** and you forward everything to it, add a forward zone for each of these that you use. Without it the names are answered "doesn't exist", as if the device weren't there:
+
+| What you use | Forward zone, to the router (here 10.0.10.1) |
+|---|---|
+| reverse lookups of your IPv4 addresses | `10.in-addr.arpa.` (the one for your range) |
+| reverse lookups of your IPv6 addresses | `d.f.ip6.arpa.` for fd00::/8; `8.e.f.ip6.arpa.` to `b.e.f.ip6.arpa.` for link-local |
+| device names under `home.arpa.` | `home.arpa.` |
+| your own domain ending in `.local` or `.test` | that domain, such as `corp.local.` |
+
+**Counted.** Replies that a built-in zone made are counted in `builtin`, which appears in the counters with the first one; while it is missing it means 0. The number includes `localhost.`, failed DS proofs and names that no router is expected to answer, so it is only a hint: on a home that expects its router to answer some of these names, a number that keeps rising is a reason to look for a missing forward zone.
+
+**The one question that does go out.** A device that checks DNSSEC itself asks for the DS record of one of these names, to learn that it is not signed. For the reverse names, `home.arpa.` and `service.arpa.` Digby asks for the public answer, and asks for nothing else about them. Where no public proof is published (see the next section), that answer proves nothing and such a device may refuse the local one. A fetched answer keeps its own TTL; when it cannot be fetched, Digby answers that there is no DS record, for `cache.failure` seconds (5 by default, at most the negative TTL of the zone that answers, which is 60 for a built-in one). With your own `.` zone the question goes where that zone sends it: to its forward servers, or to the servers of a delegation above the name, such as one for `arpa.`. Where it sends it nowhere (a hosted `.` without such a delegation, a hosted zone of yours at the name itself under a hosted `.`, or a `.` that failed, is being changed, is switched off or is closed to the device), Digby answers that there is no DS record, without a proof, and such a device may refuse the local answer.
+
 ## Clients that validate DNSSEC themselves
 
 Most devices leave validation to Digby and need nothing. A client that validates itself (a validating forwarder such as Unbound, BIND or Knot behind Digby, or `systemd-resolved` with DNSSEC on) needs to be told to trust a zone that is hosted here, or that is a forward or stub zone for an unsigned zone, when the zone's public parent is signed. That goes for private names like `lan.example.com.` and just as much for a registered domain you host here as a private copy.
@@ -123,9 +153,9 @@ Most devices leave validation to Digby and need nothing. A client that validates
 - **BIND:** a negative trust anchor (`validate-except`) and a `forward only` zone pointing at Digby. Without the second, BIND may use a public proof to answer that your zone doesn't exist.
 - **Knot Resolver:** a negative trust anchor and a `STUB` policy pointing at Digby, for the same reason.
 
-These work without any of that, as long as Digby's upstream passes the public proof on: `home.arpa.`, `service.arpa.` and the reverse zones of 10/8, 172.16/12, 192.168/16, 169.254/16, 100.64/10 and fd00::/8. The reverse zones of 0/8, 127/8, the documentation ranges, `::1` and fe80::/10 need it, because no proof is published. A stub or forward zone that is signed needs nothing either: Digby fetches its DS from the parent.
+These work without any of that, as long as Digby can fetch the public proof (see [the one question that does go out](#names-that-never-leave-your-network)): `home.arpa.`, `service.arpa.` and the reverse zones of 10/8, 172.16/12, 192.168/16, 169.254/16, 100.64/10 and fd00::/8. The reverse zones of 0/8, 127/8, the documentation ranges, `::1` and fe80::/10 need it, because no proof is published. A stub or forward zone that is signed needs nothing either: Digby fetches its DS from the parent, unless the zone is below one of the [names that never leave your network](#names-that-never-leave-your-network) and no stub or forward zone of yours above it, other than `.`, gives Digby somewhere to ask.
 
-**What can leave your network.** Digby answers for your own zones itself and asks nobody. There are two exceptions. The name of a stub or forward zone that is **signed** is sent to its public parent when a device checks its signature, also when the zone is private, for example `corp.example.com.` Names inside the zone aren't sent. And if you delegate part of a zone to another name server whose own name is in no zone in Digby, that server's name is looked up in public DNS. To keep it inside, host the zone it belongs to.
+**What can leave your network.** Digby answers for your own zones itself and asks nobody. There are two exceptions. The name of a stub or forward zone that is **signed** is sent to its public parent when a device checks its signature, also when the zone is private, for example `corp.example.com.` Names inside the zone aren't sent. And if you delegate part of a zone to another name server whose own name is in no zone in Digby, that server's name is looked up in public DNS, unless it is one of the names above. To keep it inside, host the zone it belongs to. A signed zone of yours below one of the names above, or exactly at `test.`, `local.` or another one without a public proof, is not asked about in public either, unless a forward or stub zone of yours above it, other than `.`, sends the question there.
 
 **Checking by hand.** `dig DS` for a signed stub zone shows "no DS" unless you add `+dnssec`.
 

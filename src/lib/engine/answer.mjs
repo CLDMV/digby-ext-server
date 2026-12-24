@@ -16,14 +16,16 @@
 /**
  * @fileoverview The whole authoritative answer (CLDMV/digby#13, sections 5, 6.4 to 6.9): `answer` takes a question to a result, following
  * CNAMEs through the zones; `resume` takes the resolver's part of a chain and goes on; `settle` is the one place that stops an NXDOMAIN
- * for a name at or above a zone of ours (6.8); `brief` is where the 60-second limit of a disabled zone (6.10) will go. Pure data: no
- * codec, socket, rummage or slothlet code. The result is the one shape of section 6.4, fixed for S2, S3 and S6.
+ * for a name at or above a zone of ours (6.8); `brief` is where the 60-second limit of a disabled zone (6.10) will go. A reserved
+ * name that no stored zone covers is answered by its built-in zone (CLDMV/digby#72). Pure data: no codec, socket, rummage or slothlet
+ * code. The result is the one shape of section 6.4, fixed for S2, S3 and S6.
  *
  * A result's record arrays may be shared with the zone's records and with other results, and are frozen: whoever has to change one makes
  * its own.
  */
 
 import { extended } from "./extended.mjs";
+import { isHosted } from "./intake.mjs";
 import { fold } from "./names.mjs";
 import {
 	CLASS_IN,
@@ -42,7 +44,7 @@ import {
 	rrsetOf,
 	soaRrset
 } from "./lookup.mjs";
-import { hasProof } from "./reserved.mjs";
+import { hasProof, reservedEntry } from "./reserved.mjs";
 import { delegationRoute, disabledAnswer, findZone, heldFor, parentZone, stops, viewMayUse } from "./zone.mjs";
 
 /** The most CNAMEs one answer follows. The 17th is SERVFAIL (RFC 1034 section 3.6.2: loops are "signalled as an error"). */
@@ -267,6 +269,19 @@ function disabled(result) {
 }
 
 /**
+ * A negative answer that the zone gives as a whole, not from one of its nodes: its own NODATA for DS at its name, and the NXDOMAIN
+ * of a built-in zone whose names don't exist.
+ * @param {object} result
+ * @param {object} found
+ * @param {number} rcode
+ */
+function ownNegative(result, found, rcode) {
+	result.zone = found.key;
+	if (result.steps.length === 1) result.aa = true;
+	negative(result, found, rcode);
+}
+
+/**
  * Whether the question's name sits at a zone's own name and asks for DS: the parent's side answers (section 6.9).
  * @param {object} ctx
  * @param {object} found
@@ -277,16 +292,24 @@ const dsAtZone = (ctx, found, name) => ctx.type === TYPE_DS && found !== null &&
 
 /**
  * Where a DS question goes when it is asked above a zone (6.9, "the side above"): `{ route }` for the public side, the route of a
- * forward or stub zone this view may use, or null when there is nowhere to ask.
+ * forward or stub zone this view may use, or null when there is nowhere to ask. A built-in zone may have our own root above it: where
+ * that delegates a tree on the way to the name, the question goes to the delegation's servers, as for any name there. A listed name
+ * without a public proof (`test.`, `local.`) is never asked about outside, nor through the root zone, which doesn't cover it. A name
+ * on the way that our root has set aside gives nowhere to ask (CLDMV/digby#77): no DS, as for a stored zone there.
  * @param {object} ctx
  * @param {object} found - the zone at the name
  * @returns {{ route: object|null }|null}
  */
 function sideAbove(ctx, found) {
 	const parent = parentZone(ctx.index, found.key, ctx.lan);
+	if ((parent === null || parent.key === ".") && reservedEntry(found.key)?.proof === false) return null;
 	if (parent === null) return found.key === "." ? null : { route: null };
 	if (parent.closed !== null || heldFor(parent, ctx.client)) return null;
 	const kind = parent.snapshot.kind;
+	if (found.builtin === true && isHosted(kind)) {
+		const below = lookup(parent, nodesFor(parent, ctx.client), found.key, TYPE_DS);
+		return below.kind === "cut" ? { route: delegationRoute(ctx.index, ctx.client, below.name, below.node) } : null;
+	}
 	return (kind === "forward" || kind === "stub") && viewMayUse(parent, ctx.client) ? { route: parent.route } : null;
 }
 
@@ -308,8 +331,9 @@ function sideAbove(ctx, found) {
  */
 function dsAtApex(ctx, result, step, found, name) {
 	const { client, index } = ctx;
-	const parent = parentZone(index, found.key, ctx.lan);
-	if (parent !== null && parent.closed === null && (parent.snapshot.kind === "primary" || parent.snapshot.kind === "secondary")) {
+	// only a stored zone holds a delegation, so a built-in one between must not hide it
+	const parent = parentZone(index, found.key, ctx.lan, { builtin: false });
+	if (parent !== null && parent.closed === null && isHosted(parent.snapshot.kind)) {
 		const nodes = nodesFor(parent, client);
 		if (Object.hasOwn(nodes, name) && (nodes[name].delegation || nodes[name].aside?.below)) {
 			const r = lookup(parent, nodes, name, TYPE_DS);
@@ -348,7 +372,7 @@ function dsAtApex(ctx, result, step, found, name) {
 		return notReady(result);
 	}
 	const kind = found.snapshot.kind;
-	const hosted = kind === "primary" || kind === "secondary";
+	const hosted = isHosted(kind);
 	const usable = hosted || viewMayUse(found, client);
 	if (ctx.canAsk && ctx.dnssec && usable && hasProof(found.key)) {
 		const above = sideAbove(ctx, found);
@@ -360,9 +384,7 @@ function dsAtApex(ctx, result, step, found, name) {
 	if (hosted) {
 		step.found = "nodata";
 		step.zone = found.key;
-		result.zone = found.key;
-		if (result.steps.length === 1) result.aa = true;
-		return negative(result, found, NOERROR);
+		return ownNegative(result, found, NOERROR);
 	}
 	step.found = kind;
 	return needResolver(ctx, result, name, found.route, usable);
@@ -517,6 +539,15 @@ function follow(result, target) {
 }
 
 /**
+ * Say that a result is a built-in zone's own answer, when the zone is one: the engine counts such replies.
+ * @param {object} result
+ * @param {object} zone - the zone that answered
+ */
+function markBuiltin(result, zone) {
+	if (zone.builtin === true) result.builtin = true;
+}
+
+/**
  * Visit one name of a chain: zone selection and what the zone says (section 5 steps 2 to 7).
  * @param {object} ctx
  * @param {object} result
@@ -529,12 +560,17 @@ function walk(ctx, result, name) {
 		result.steps.push(step);
 		const found = findZone(index, name, { lan: ctx.lan });
 		let next = null;
-		if (found === null) {
+		// A built-in zone stands in for the resolver: without recursion its names are like any that aren't ours.
+		if (found === null || (found.builtin === true && client.recursion !== true)) {
 			step.found = "outside";
 			needResolver(ctx, result, name, null, true);
 		} else {
 			step.zone = found.key;
-			if (dsAtZone(ctx, found, name)) {
+			if (found.denied === true) {
+				// every name and every type, DS included
+				step.found = "nxdomain";
+				ownNegative(result, found, NXDOMAIN);
+			} else if (dsAtZone(ctx, found, name)) {
 				dsAtApex(ctx, result, step, found, name);
 			} else if (found.closed === "disabled") {
 				step.found = "disabled";
@@ -552,6 +588,8 @@ function walk(ctx, result, name) {
 				}
 			}
 		}
+		// the end of this answer is a built-in zone's own: the engine counts such replies
+		if (step.zone !== null && step.zone === found.key && result.pending === null) markBuiltin(result, found);
 		if (next === null) return;
 		name = next;
 	}
@@ -773,7 +811,7 @@ function recheck(ctx, out, pending, name) {
 		return null;
 	}
 	const kind = zone.closed === null ? zone.snapshot.kind : null;
-	const hostedNow = kind === "primary" || kind === "secondary";
+	const hostedNow = isHosted(kind);
 	if (zone.closed !== null || heldFor(zone, ctx.client) || (dsAt && (pending.proof ? !hostedNow : hostedNow))) {
 		visit(out, name, zone.closed !== null ? "closed" : heldFor(zone, ctx.client) ? "held" : "changed", zone.key);
 		notReady(out);
@@ -837,6 +875,7 @@ export function resume(generation, client, result, part, options) {
 			const zone = now.zone;
 			visit(out, name, "nodata", zone.key);
 			out.zone = zone.key;
+			markBuiltin(out, zone);
 			out.rcode = NOERROR;
 			out.ad = false;
 			out.authorities = Object.freeze([{ ...zone.negative, ttl: Math.min(zone.negative.ttl, failure) }]);

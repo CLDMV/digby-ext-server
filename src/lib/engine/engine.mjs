@@ -304,6 +304,8 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 		}
 		stats.replies[q.channel.transport]++;
 		if (!counted) return;
+		// not in `createStats`: the counter appears with the first such reply
+		if (q.builtin) stats.builtin = (stats.builtin ?? 0) + 1;
 		stats.rcode[rcode] = (stats.rcode[rcode] ?? 0) + 1;
 		stats.source[source]++;
 	}
@@ -467,6 +469,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 		const error = body === null ? result.error : body.error;
 		const source = rcode === SERVFAIL ? "none" : src.source;
 		const tail = tailFor(q, error && rcode !== REFUSED ? error : null, 0);
+		q.builtin = src.builtin === true;
 		let bytes;
 		if (body === null) {
 			bytes = reply.error({ query: q.data, header: q.header, question: first, rcode, flags, tail, cookie: q.cookieOut });
@@ -688,7 +691,9 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 
 		const question = { name: fold(first.name), type: first.type, class: first.class };
 		const rd = q.header.rd;
-		const key = `${client.view}|${client.isLan ? 1 : 0}|${client.recursion === true && rd ? 1 : 0}|${q.dnssec ? 1 : 0}|${first.type}|${question.name}`;
+		// recursion and RD apart: a built-in zone answers a client that has recursion with RD off, and refuses one without
+		const recursion = client.recursion !== true ? 0 : rd ? 2 : 1;
+		const key = `${client.view}|${client.isLan ? 1 : 0}|${recursion}|${q.dnssec ? 1 : 0}|${first.type}|${question.name}`;
 		// the store is looked in on the first run only, so that a query is counted there once
 		const stored = first.type === TYPE_ANY || q.waited ? null : g.bodies.get(key);
 		if (stored !== null) return finish(q, g, client, key, question, stored, null, false);
@@ -788,7 +793,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 		const channel = { listener, transport, send };
 		return function receive(data, from, to) {
 			if (closed) return undefined;
-			const q = { channel, data, from, to, sent: false, addr: null, client: null, header: null, message: null, edns: null, dnssec: false, adQuery: false, cdQuery: false, keepalive: false, verdict: "none", cookieOut: null, deadline: null, waited: false, parts: null, failure: null };
+			const q = { channel, data, from, to, sent: false, addr: null, client: null, header: null, message: null, edns: null, dnssec: false, adQuery: false, cdQuery: false, keepalive: false, verdict: "none", cookieOut: null, deadline: null, waited: false, parts: null, failure: null, builtin: false };
 			try {
 				const out = handle(q);
 				if (out === undefined) return undefined;

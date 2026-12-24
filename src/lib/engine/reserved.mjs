@@ -16,8 +16,9 @@
 /**
  * @fileoverview The reserved names (CLDMV/digby#13, sections 6.9 and 6.10): names that every private network may use. The public parent
  * of the 99 with `proof: true` publishes signed proof that the zone isn't signed, so that validating clients accept local answers
- * (RFC 6303 section 7, RFC 8375 section 4, RFC 9665 section 8.4). The six others are for section 6.10 only. This is the only place
- * with the list: a frozen `Map` from the folded name to `{ rfc, proof }`. A name counts only when it is exactly a listed one.
+ * (RFC 6303 section 7, RFC 8375 section 4, RFC 9665 section 8.4). The six others have no such proof. This is the only place with the
+ * list: a frozen `Map` from the folded name to `{ rfc, proof }`. `reservedEntry` and `hasProof` count a name only when it is
+ * exactly a listed one. `builtin.mjs` makes a zone for each, which answers for the names below it too (CLDMV/digby#72).
  */
 
 /** @type {Map<string, { rfc: string, proof: boolean }>} */
@@ -66,7 +67,7 @@ add("8.b.d.0.1.0.0.2.ip6.arpa.", "RFC 6303 section 4.6", true);
 // RFC 7793: 100.64.0.0/10 (shared address space), 64.100 to 127.100. 64 zones.
 for (let n = 64; n <= 127; n++) add(`${n}.100.in-addr.arpa.`, "RFC 7793", true);
 
-// Names for section 6.10 only: no public proof is meant for them.
+// Names that have no public proof, and none is meant for them.
 add("localhost.", "RFC 6761", false);
 add("test.", "RFC 6761", false);
 add("invalid.", "RFC 6761", false);

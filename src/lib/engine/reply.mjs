@@ -170,7 +170,8 @@ export function createReply({ wire, stats }) {
 			ad: result.ad,
 			error: result.error && { ...result.error },
 			limit: { ...result.limit },
-			source: result.source
+			source: result.source,
+			...(result.builtin === true && { builtin: true })
 		};
 	}
 

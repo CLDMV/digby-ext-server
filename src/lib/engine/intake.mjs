@@ -19,12 +19,19 @@
  * the leaf turns that into rummage's `answer()`.
  *
  * What was prepared for a snapshot is kept in a WeakMap keyed by the frozen snapshot, so a push that repeats an unchanged zone reads
- * only its `zone` (the key check) and nothing else.
+ * only its `zone` (the key check) and nothing else. `builtin.mjs` makes its zones with `prepare` too.
  */
 
 import { fold, isFolded, labels, suffixes } from "./names.mjs";
 
 const KINDS = new Set(["primary", "secondary", "forward", "stub"]);
+
+/**
+ * Whether a zone of this kind holds its records itself, so that the engine answers from them.
+ * @param {string|null} kind - a snapshot's kind
+ * @returns {boolean}
+ */
+export const isHosted = (kind) => kind === "primary" || kind === "secondary";
 
 /** Snapshot to what was prepared for it: `{ key, disabled, hidden, prepared }`. */
 const cache = new WeakMap();
@@ -114,7 +121,7 @@ function frozenAllTheWay(root) {
  * @param {object} snapshot
  * @returns {{ key: string, disabled: boolean, hidden: boolean, prepared: object|null }}
  */
-function prepare(key, snapshot) {
+export function prepare(key, snapshot) {
 	if (!isObject(snapshot) || !frozenAllTheWay(snapshot)) refuse(`the snapshot of "${key}" is not a frozen object all the way down`);
 	if (!KINDS.has(snapshot.kind)) refuse(`"${key}" has the kind ${show(snapshot.kind)}`);
 	const effective = snapshot.visibility?.effective;
@@ -125,7 +132,7 @@ function prepare(key, snapshot) {
 	let negative = null;
 	let route = null;
 	let held = null;
-	if (snapshot.kind === "primary" || snapshot.kind === "secondary") {
+	if (isHosted(snapshot.kind)) {
 		// Zones holds a zone for clients outside when it can't say whether the zone is private (CLDMV/digby#77).
 		held = snapshot.held ?? null;
 		if (held !== null && held !== "outside") refuse(`"${key}" has a held that is not "outside", got ${show(held)}`);

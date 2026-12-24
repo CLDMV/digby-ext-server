@@ -14,13 +14,16 @@
  */
 
 /**
- * @fileoverview Which zone answers (CLDMV/digby#13, sections 6.2, 3.3 and 21.3): `findZone`, `stops` and `address`. Pure data: no codec,
- * socket, rummage or slothlet code. The cost of `findZone` is one map lookup for each suffix of the name that has no more labels than the
- * deepest zone, so it grows with that depth and never with the number of zones. `stops` and `address` are built on it and take the
+ * @fileoverview Which zone answers (CLDMV/digby#13, sections 6.2, 3.3 and 21.3; CLDMV/digby#72): `findZone`, `stops` and `address`.
+ * Pure data: no codec, socket, rummage or slothlet code. The cost of `findZone` is one map lookup for each suffix of the name that has
+ * no more labels than the deepest zone, so it grows with that depth and never with the number of zones. When no zone but the root is
+ * found there, the built-in zones are asked, which costs one lookup more for an ordinary name. `stops` and `address` are built on it and take the
  * index they were made from, so what they say can't change under a query (clause 6 of the review of section 21).
  */
 
+import { builtinZone } from "./builtin.mjs";
 import { extended } from "./extended.mjs";
+import { isHosted } from "./intake.mjs";
 import { fold, suffixes } from "./names.mjs";
 import { TYPE_A, TYPE_AAAA, TYPE_CNAME, TYPE_DS, TYPE_NS, lookup, nodesFor, rrsetOf } from "./lookup.mjs";
 
@@ -57,15 +60,16 @@ function disabledZone(key, value) {
 
 /**
  * The closest zone a client may see that is at or above a name, or null. The suffixes go from the longest to the shortest and those
- * with more labels than the deepest zone are skipped, then the root comes last, so that a stored forward zone for `.` works. A hidden
+ * with more labels than the deepest zone are skipped. Then comes the built-in zone of a reserved name (`builtin.mjs`), and the root
+ * last, so that a stored forward zone for `.` works and never takes a reserved name outside. A hidden
  * zone is skipped for a client outside the LAN: it is absent, and the search goes on. A disabled zone is found as its own kind.
  * DS at a zone's own name belongs to the parent's side: the caller handles that (section 6.9), this finds the zone at the name.
  * @param {object} index
  * @param {string} name - folded
- * @param {{ lan: boolean }} options
- * @returns {object|null} a prepared zone, a disabled zone ({@link kindOf} says which), or null
+ * @param {{ lan: boolean, builtin?: boolean }} options - `builtin: false` passes the built-in zones over, for a search for stored ones
+ * @returns {object|null} a prepared zone (a built-in one has `builtin: true`), a disabled zone ({@link kindOf} says which), or null
  */
-export function findZone(index, name, { lan }) {
+export function findZone(index, name, { lan, builtin = true }) {
 	const starts = suffixes(name);
 	const zones = index.zones;
 	const disabled = index.disabled.at;
@@ -79,6 +83,8 @@ export function findZone(index, name, { lan }) {
 			if (value !== undefined && (lan || value === "all")) return disabledZone(candidate, value);
 		}
 	}
+	const own = builtin ? builtinZone(name) : null;
+	if (own !== null) return own;
 	const root = zones.get(".");
 	if (root !== undefined && (lan || !root.hidden)) return root;
 	if (hasDisabled) {
@@ -147,11 +153,12 @@ export function parentName(name) {
  * @param {object} index
  * @param {string} key - the zone's name
  * @param {boolean} lan
+ * @param {{ builtin?: boolean }} [options] - `builtin: false`: the next stored zone, for what only a stored one can hold, a delegation
  * @returns {object|null}
  */
-export function parentZone(index, key, lan) {
+export function parentZone(index, key, lan, { builtin = true } = {}) {
 	const above = parentName(key);
-	return above === null ? null : findZone(index, above, { lan });
+	return above === null ? null : findZone(index, above, { lan, builtin });
 }
 
 /**
@@ -194,9 +201,7 @@ function addressesOf(node) {
  * @returns {{ addresses: string[] }|null}
  */
 function leftBelowCut(zone, client, name) {
-	if (zone.closed !== null) return null;
-	const kind = zone.snapshot.kind;
-	if (kind !== "primary" && kind !== "secondary") return null;
+	if (zone.closed !== null || !isHosted(zone.snapshot.kind)) return null;
 	const nodes = nodesFor(zone, client);
 	if (!Object.hasOwn(nodes, name)) return null;
 	const node = nodes[name];
@@ -207,9 +212,17 @@ function leftBelowCut(zone, client, name) {
 }
 
 /**
+ * Whether a zone found gives no name server an address: a failed or disabled one, and a built-in one, whose `localhost.` would send
+ * the resolver to this machine.
+ * @param {object} zone
+ * @returns {boolean}
+ */
+const namesNoServer = (zone) => zone.closed !== null || zone.builtin === true;
+
+/**
  * The addresses of a name server's host name for this client, looked up as an ordinary A and AAAA question in the zones it may see: a
  * hosted zone, a wildcard and `stripped` included, glue at or below a cut first (RFC 1034 section 4.3.2 step 3b: "whatever addresses are
- * available"). A name in a held, failed, disabled, forward or stub zone has none here.
+ * available"). A name in a held, failed, disabled, built-in, forward or stub zone has none here.
  * @param {object} index
  * @param {{ view: string, isLan: boolean }} client
  * @param {string} target - folded
@@ -217,9 +230,9 @@ function leftBelowCut(zone, client, name) {
  */
 function serverAddresses(index, client, target) {
 	const zone = findZone(index, target, { lan: client.isLan });
-	if (zone === null || zone.closed !== null || heldFor(zone, client)) return [];
+	if (zone === null || namesNoServer(zone) || heldFor(zone, client)) return [];
 	const kind = zone.snapshot.kind;
-	if (kind !== "primary" && kind !== "secondary") return [];
+	if (!isHosted(kind)) return [];
 	const nodes = nodesFor(zone, client);
 	if (Object.hasOwn(nodes, target)) return addressesOf(nodes[target]);
 	const found = lookup(zone, nodes, target, TYPE_A);
@@ -284,7 +297,7 @@ function addressOf(index, client, host, from, stats) {
 	// The delegated zone in use: at or below the cut of a delegation, with no closer zone of ours, its own servers are asked,
 	// except for a host whose address is set aside here.
 	if (from !== null && from !== undefined && from.kind === "delegation" && typeof from.zone === "string" && isAtOrBelow(name, from.zone) && !isAtOrBelow(zone.key, from.zone)) return leftBelowCut(zone, client, name);
-	if (zone.closed !== null) return none();
+	if (namesNoServer(zone)) return none();
 	const kind = zone.snapshot.kind;
 	if (kind === "forward" || kind === "stub") return viewMayUse(zone, client) ? { route: zone.route } : none();
 	const nodes = nodesFor(zone, client);
