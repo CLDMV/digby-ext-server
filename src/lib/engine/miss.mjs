@@ -28,7 +28,7 @@ const TYPE_ANY = 255;
 /** Lookups that may ask servers at once (section 8.2). */
 const ISOLATED_LIMIT = 20;
 /**
- * What a client counts under when nothing else is given: its own address.
+ * What a client counts under when nothing else is given: its own address. The engine gives `clientKey` of address.mjs.
  * @param {{ address?: string }} client
  * @returns {string}
  */
@@ -695,7 +695,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 
 		/**
 		 * What is open: calls in a place, every call a client started, isolated calls, lookups waiting (those and the ones that
-		 * joined a client's call), queries waiting, and the addresses with queries or calls (`starters`).
+		 * joined a client's call), queries waiting, and how many keys (`network`) have queries (`addresses`) or calls (`starters`).
 		 * @returns {{ calls: number, open: number, isolated: number, lookups: number, waiting: number, addresses: number, starters: number }}
 		 */
 		size() {

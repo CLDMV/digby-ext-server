@@ -15,12 +15,12 @@
 
 /**
  * @fileoverview CLDMV/digby#80: queries waiting, calls started and lookups are counted per network for an outside IPv6 client (its
- * /56), per address for an IPv4 client and for every internal client. `miss.mjs` takes the key as the option `network`; the function
- * `groupOf` below is what `engine.mjs` is to pass. No sleeps: the clock stand-in and held calls end every wait.
+ * /56), per address for an IPv4 client and for every internal client. `miss.mjs` takes the key as the option `network`;
+ * `clientKey` of address.mjs is what `engine.mjs` is to pass. No sleeps: the clock stand-in and held calls end every wait.
  */
 
 import { describe, expect, it } from "vitest";
-import { network as networkOf, parseAddress } from "../../src/lib/engine/address.mjs";
+import { clientKey, network as networkOf, parseAddress } from "../../src/lib/engine/address.mjs";
 import { cacheKey, createCache } from "../../src/lib/engine/cache.mjs";
 import { createMiss } from "../../src/lib/engine/miss.mjs";
 import { readPolicy } from "../../src/lib/engine/policy.mjs";
@@ -40,14 +40,6 @@ function textOf(octets) {
 	return groups.join(":");
 }
 
-/** The lines for `engine.mjs` to pass as `network`: the /56 of an outside IPv6 client, the address of everyone else. */
-function groupOf({ internal, address }) {
-	if (internal) return address;
-	const groups = address.split(":");
-	if (groups.length !== 8) return address;
-	return `${groups[0]}:${groups[1]}:${groups[2]}:${Number.parseInt(groups[3], 16) >> 8}/56`;
-}
-
 /** A client as `engine.mjs` hands it to `fetch`: the canonical text of the parsed address. */
 function clientOf(address, internal = false) {
 	const octets = parseAddress(address);
@@ -62,8 +54,8 @@ function good(name, address = "10.0.10.7") {
 	return { rcode: 0, answers: [a(name, address, 60)], authorities: [], authenticated: false, next: null };
 }
 
-/** Everything a miss needs; `network` is `groupOf` unless `plain` leaves the option out. */
-function make({ pending, plain = false, network = groupOf } = {}) {
+/** Everything a miss needs; `network` is `clientKey` unless `plain` leaves the option out. */
+function make({ pending, plain = false, network = clientKey } = {}) {
 	const stats = zeroStats();
 	const clock = createClock();
 	const policy = readPolicy(pending === undefined ? undefined : { pending });
@@ -171,28 +163,40 @@ describe("digby#80 a network counts as one for an outside IPv6 client", () => {
 	});
 });
 
-describe("digby#80 the lines for engine.mjs", () => {
-	it("80.25 they group outside addresses exactly as `network` of address.mjs groups them, and leave every other one alone", () => {
+describe("digby#80 clientKey", () => {
+	it("80.25 it groups outside addresses exactly as `network` groups them, and leaves every other one alone", () => {
 		const rand = seeded(80);
 		const hex = (limit) => Math.floor(rand() * limit).toString(16);
 		const byKey = new Map();
 		const byNetwork = new Map();
 		const drawn = new Set();
 		for (let i = 0; i < 4000; i++) {
-			const octets = parseAddress(`2001:db8:${hex(3)}:${hex(1024)}::${hex(65536)}`);
+			// the first two groups differ one at a time, so a key that leaves either out joins two networks
+			const front = ["2001:db8", "3fff:db8", "3fff:1"][Math.floor(rand() * 3)];
+			const octets = parseAddress(`${front}:${hex(3)}:${hex(1024)}::${hex(65536)}`);
 			const address = textOf(octets);
-			const key = groupOf({ internal: false, address });
+			const key = clientKey({ internal: false, address });
 			const net = networkOf(octets);
 			expect(byKey.get(key) ?? net).toBe(net);
 			expect(byNetwork.get(net) ?? key).toBe(key);
 			byKey.set(key, net);
 			byNetwork.set(net, key);
 			drawn.add(address);
-			expect(groupOf({ internal: true, address })).toBe(address);
+			expect(clientKey({ internal: true, address })).toBe(address);
 		}
 		expect(drawn.size).toBeGreaterThan(3900);
 		expect(byKey.size).toBeGreaterThan(10);
-		for (const address of ["10.0.10.7", "", "2001:db8::zz"]) expect(groupOf({ internal: false, address })).toBe(address);
+		for (const address of ["10.0.10.7", "", "2001:db8::zz"]) expect(clientKey({ internal: false, address })).toBe(address);
+	});
+
+	it("80.26 every way to write an address gives one key", () => {
+		const keyOf = (text) => clientKey(clientOf(text));
+		for (const text of ["2001:db8:0:1ff::1", "2001:DB8:0:1FF::1", "2001:0db8:0000:01ff:0000:0000:0000:0001", "2001:db8:0:1ff::1%eth0", "2001:db8:0:100::"]) expect(keyOf(text)).toBe("2001:db8:0:1/56");
+		expect(keyOf("2001:db8:0:200::")).toBe("2001:db8:0:2/56");
+		expect(keyOf("2001:db8:0:ff00::1")).toBe("2001:db8:0:255/56");
+		expect(keyOf("::")).toBe("0:0:0:0/56");
+		for (const text of ["10.0.10.7", "::ffff:10.0.10.7", "::FFFF:a00:a07"]) expect(keyOf(text)).toBe("10.0.10.7");
+		expect(clientKey(clientOf("2001:DB8::1%eth0", true))).toBe("2001:db8:0:0:0:0:0:1");
 	});
 });
 
@@ -519,14 +523,14 @@ describe("digby#80 a run against a plain reference", () => {
 		let refused = 0;
 		let wrong = 0;
 		for (let seed = 1; seed <= 40; seed++) {
-			const out = await run(seed, groupOf, cases);
+			const out = await run(seed, clientKey, cases);
 			wrong += out.wrong;
 			refused += out.refused;
 		}
 		const faults = {
 			"per address": (client) => client.address,
 			"/48": (client) => (client.internal || !client.address.includes(":") ? client.address : client.address.split(":").slice(0, 3).join(":")),
-			"internal by network": (client) => groupOf({ ...client, internal: false })
+			"internal by network": (client) => clientKey({ ...client, internal: false })
 		};
 		const found = {};
 		for (const [name, network] of Object.entries(faults)) {

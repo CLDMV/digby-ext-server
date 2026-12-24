@@ -177,3 +177,17 @@ export function network(octets) {
 	for (let i = 0; i < length; i++) key += (i === 0 ? ":" : ".") + octets[i];
 	return key;
 }
+
+/**
+ * The key a client counts under while it waits (CLDMV/digby#80): the `/56` of an outside IPv6 client, the address of every other one.
+ * The `/56` is the one `network` groups by. IPv4 stays per address, because a `/24` can be a hundred different people.
+ * @param {{ internal: boolean, address: string }} client - `address` is the engine's own text of a parsed address: dotted decimal, or
+ *   eight lowercase hex groups with no `::`, no zone and no mapped IPv4. Any other text is its own key.
+ * @returns {string}
+ */
+export function clientKey({ internal, address }) {
+	if (internal) return address;
+	const groups = address.split(":");
+	if (groups.length !== 8) return address;
+	return `${groups[0]}:${groups[1]}:${groups[2]}:${Number.parseInt(groups[3], 16) >> 8}/56`;
+}
