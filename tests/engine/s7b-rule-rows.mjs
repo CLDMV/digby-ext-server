@@ -20,7 +20,7 @@
 
 import { readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { LANC, down, edns, env, follow, lan, once, short, soaOf } from "../helpers/s7b-env.mjs";
+import { LANC, down, edns, env, follow, lan, once, settle, short, soaOf } from "../helpers/s7b-env.mjs";
 import { T, alias, host, hosted, indexOf, part, recA, recCname, recSig, routed } from "../helpers/s3-zones.mjs";
 
 export const rows = [];
@@ -85,6 +85,123 @@ row(
 	},
 	{ mixed: [], fired: ["classify", "encode", "now", "snapshots", "zones"] },
 	60_000
+);
+
+/** Run `fn` after `ticks` steps of the microtask queue, counted from now. */
+function after(ticks, fn) {
+	let step = Promise.resolve();
+	for (let i = 0; i < ticks; i++) step = step.then(() => {});
+	step.then(fn);
+}
+
+row(
+	"rule 1: a push at every point where the code waits never gives a reply of other zones than those of the moment it is sent",
+	async () => {
+		const [DIRECT, WWW] = ["w.example.com.", "www.example.com."];
+		const site = (n, www = alias(APP, n * 100)) =>
+			indexOf([hosted("example.com.", { [WWW]: www, [DIRECT]: alias("t.example.com.", n * 100), "t.example.com.": host("10.0.10.1") }), corp()]);
+		const address = () => part({ answers: [recA(APP, "203.0.113.7")] });
+		/** Each way to a reply: the zones pushed, and what sets it off. `api` is new for each try. */
+		const ways = {
+			direct: { act: (api) => api.ask(ask(DIRECT)) },
+			cached: {
+				before: (api) => once(api, ask(WWW)),
+				act: (api) => api.ask(ask(WWW))
+			},
+			held: {
+				before: (api) => api.ask(ask(WWW)),
+				act: (api) => api.calls[0].done(address())
+			},
+			failed: {
+				next: () => site(2, host("10.0.10.2")),
+				before: (api) => api.ask(ask(WWW)),
+				act: (api) => api.calls[0].fail(Object.assign(new Error("unreachable"), { code: "unreachable" }))
+			},
+			chain: {
+				before: async (api) => {
+					api.ask(ask(WWW));
+					await api.release((call) => call.n === 1, () => part({ answers: [recCname(APP, CORP)], next: CORP }));
+				},
+				act: (api) => api.calls[1].done(part({ answers: [recA(CORP, "10.0.10.31")] }))
+			},
+			stale: {
+				before: async (api) => {
+					await once(api, ask(WWW));
+					api.clock.advance(301_000);
+					api.ask(ask(WWW));
+				},
+				act: (api) => api.clock.advance(1800)
+			}
+		};
+		const wrong = [];
+		const seen = {};
+		for (const [name, way] of Object.entries(ways)) {
+			const versions = new Set();
+			for (let ticks = 0; ticks <= 40; ticks++) {
+				const api = await env({ index: site(1) });
+				const next = way.next?.() ?? site(2);
+				const push = api.channel.sent.push.bind(api.channel.sent);
+				let current = null;
+				api.channel.sent.push = (reply) => {
+					current = api.snap.zones === next ? 2 : 1;
+					return push(reply);
+				};
+				await way.before?.(api);
+				await settle();
+				const sent = api.channel.sent.length;
+				// queued first, so that a single step between choosing the zones and sending is enough to be seen
+				after(ticks, () => api.push(next));
+				way.act(api);
+				await settle();
+				const reply = api.channel.sent.length > sent ? api.last() : null;
+				if (reply === null) {
+					wrong.push(`${name} ${ticks}: no reply`);
+					continue;
+				}
+				// version 1 sends the alias with TTL 100, or SERVFAIL for the failed call
+				const version = reply.rcode === 2 || reply.answers[0].split(" ")[1] === "100" ? 1 : 2;
+				versions.add(version);
+				if (version !== current) wrong.push(`${name} ${ticks}: version ${version} sent under ${current}`);
+			}
+			seen[name] = [...versions].sort();
+		}
+		return { wrong: wrong.slice(0, 8), seen };
+	},
+	{ wrong: [], seen: { direct: [1], cached: [1], held: [1, 2], failed: [1, 2], chain: [1, 2], stale: [1, 2] } },
+	60_000
+);
+
+row(
+	"rule 4: over 65,536 the oldest unused part goes first, and only as many as it takes",
+	async () => {
+		const [A, B, C, X] = ["a.example.net.", "b.example.net.", "c.example.net.", "x.corp.example.com."];
+		// TTL 0: nothing is kept in the cache, so a part that was let go can only be had by another call
+		const big = (name) => {
+			const sig = recSig(name, T.A, "example.net.", { ttl: 0 });
+			return { ...sig, data: { ...sig.data, signature: new Uint8Array(30_000) } };
+		};
+		const said = {
+			[A]: () => part({ answers: [recA(A, "203.0.113.1", 0), big(A)] }),
+			[B]: () => part({ answers: [recA(B, "203.0.113.2", 0), big(B)] }),
+			[C]: () => part({ answers: [recCname(C, X, 0), big(C)], next: X }),
+			[X]: () => part({ answers: [recA(X, "10.0.10.31", 0)] })
+		};
+		const site = (target) => indexOf([hosted("example.com.", { "www.example.com.": alias(target) }), corp()]);
+		const api = await env({ index: site(A), transport: "tcp", answers: (question) => said[question.name]() });
+		api.ask(ask("www.example.com."));
+		// each answer arrives after the alias has moved on, so the part is held and not used: a, then b
+		for (const target of [B, C]) {
+			api.push(site(target));
+			await api.release();
+		}
+		// c is used and needs x: now the three are over the limit, and letting a go is enough
+		await api.release();
+		api.push(site(B));
+		await api.pump();
+		return { end: api.last().answers.filter((line) => line.includes(" A ")), asked: api.calls.map((call) => call.question.name) };
+	},
+	{ end: ["b.example.net. 0 A 203.0.113.2"], asked: ["a.example.net.", "b.example.net.", "c.example.net.", "x.corp.example.com."] },
+	30_000
 );
 
 row(
