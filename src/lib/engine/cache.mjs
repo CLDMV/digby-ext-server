@@ -246,6 +246,24 @@ function lifetimeOf(answer, info, policy) {
 }
 
 /**
+ * The answer as it is kept (CLDMV/digby#79). A client keeps a "no" for the smaller of the SOA's TTL and its MINIMUM (RFC 2308
+ * section 5), and ageing lowers only the TTL. So in a negative answer no record of the authority section keeps a TTL above the
+ * entry's lifetime: what goes out is then never more than the time the entry has left. The signatures and NSEC records there are
+ * lowered too (RFC 4035 section 5.3.3); the CNAMEs in front keep their own TTLs. The records that change are new objects, the
+ * resolver's own are left as they were. An answer that is not negative, has no lifetime or has nothing to lower comes back as it is.
+ * @param {object} answer - what the resolver returned
+ * @param {{ type: number }} info
+ * @param {number | null} ttl - the lifetime, from `lifetimeOf`
+ * @returns {object}
+ */
+function capped(answer, info, ttl) {
+	if (ttl === null || !isNegative(answer, info)) return answer;
+	const max = Math.max(0, Math.floor(ttl));
+	if (!answer.authorities.some((record) => record.ttl > max)) return answer;
+	return { ...answer, authorities: answer.authorities.map((record) => (record.ttl > max ? { ...record, ttl: max } : record)) };
+}
+
+/**
  * Make a cache.
  * @param {object} options
  * @param {{ now: () => number }} options.clock - the injected clock, in monotonic milliseconds
@@ -520,7 +538,7 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		/**
 		 * Keep a resolver answer under the lifetimes of 8.1. An answer with no lifetime is not kept, but its entry comes
 		 * back for the queries that waited for it. An older entry under the key goes either way, unless the answer counts over
-		 * the limit of one entry, when this throws and the older entry stays.
+		 * the limit of one entry, when this throws and the older entry stays. The entry holds the answer as `capped` leaves it.
 		 * @param {string} key
 		 * @param {object} info - `{ name, type, class, view, lan, route, dnssec, unchecked }`
 		 * @param {object} answer - what the resolver returned
@@ -531,7 +549,7 @@ export function createCache({ clock, policy, reply, format, stats }) {
 			const now = clock.now();
 			// made first, so an answer that can't be kept leaves the older entry as it was
 			const ttl = lifetimeOf(answer, info, current);
-			const entry = makeEntry(key, info, answer, now, ttl ?? 0, null, call);
+			const entry = makeEntry(key, info, capped(answer, info, ttl), now, ttl ?? 0, null, call);
 			const old = entries.get(key);
 			if (old !== undefined) remove(old);
 			if (ttl === null || ttl <= 0 || closed) return entry;
@@ -548,7 +566,8 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		 * @returns {object}
 		 */
 		transient(info, answer, call) {
-			return makeEntry("", info, answer, clock.now(), lifetimeOf(answer, info, current) ?? 0, null, call);
+			const ttl = lifetimeOf(answer, info, current);
+			return makeEntry("", info, capped(answer, info, ttl), clock.now(), ttl ?? 0, null, call);
 		},
 
 		/**
