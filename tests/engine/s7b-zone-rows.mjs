@@ -19,7 +19,7 @@
  * the switched-off cases of 7.35, wait for decision 1.
  */
 
-import { asks, down, edns, env, follow, lan, once, out, reject, settle, short, soaOf, values } from "../helpers/s7b-env.mjs";
+import { OUT_SAME, asks, down, edns, env, follow, lan, once, out, reject, settle, short, sides, soaOf, values } from "../helpers/s7b-env.mjs";
 import { T, alias, cut, heldIndex, host, hosted, indexOf, part, recA, recCname, recNsec, recSig, record, routed } from "../helpers/s3-zones.mjs";
 
 export const rows = [];
@@ -343,17 +343,20 @@ const ofRoute = (options, reach) => options.route.servers.flatMap((server) => (s
 const lanZone = (name = "ns1.lan.example.com.", address = "10.0.10.53") => hosted("lan.example.com.", { [name]: host(address) }, { hidden: true });
 
 row(
-	"7.39 a cut served from a private hosted zone: the LAN client's server is asked; a client outside never gets the address or what that server said",
+	"7.39 a cut served from a private hosted zone: the LAN client's server is asked; a client outside in the same view never gets the address or what that server said, and the server's name is sent out only when public DNS gave it",
 	async () => {
-		const model = servers((question, options, reach) => (options.route === null ? reach(options, "ns1.lan.example.com.", null) : ofRoute(options, reach)));
-		const api = await env({ zones: [hosted("example.com.", { "k8s.example.com.": cut("ns1.lan.example.com.") }), lanZone()], begin: model.begin, answers: model.answers });
+		const ns = "ns1.lan.example.org.";
+		const model = servers((question, options, reach) => (options.route === null ? reach(options, ns, null) : ofRoute(options, reach)));
+		// no zone of ours is above the private one: under a visible parent a client outside is told "no address", and nothing goes out
+		const zones = [hosted("example.com.", { "k8s.example.com.": cut(ns) }), hosted("lan.example.org.", { [ns]: host("10.0.10.53") }, { hidden: true })];
+		const api = await env({ zones, views: sides(OUT_SAME), begin: model.begin, answers: model.answers });
 		const inside = [await once(api, ask("app.k8s.example.com.")), await once(api, ask("www.example.net."))];
 		const delegated = await once(api, ask("app.k8s.example.com."), out());
 		const sentOut = [...model.outside];
 		const publicName = await once(api, ask("www.example.net."), out());
-		return { inside, delegated, sentOut, leaked: publicName.includes("10.0.10.60") };
+		return { inside, delegated, sentOut, publicName, sentAfter: model.outside };
 	},
-	{ inside: ["0 [] 10.0.10.60", "0 [] 10.0.10.60"], delegated: "2 [23]", sentOut: [], leaked: false }
+	{ inside: ["0 [] 10.0.10.60", "0 [] 10.0.10.60"], delegated: "2 [23]", sentOut: [], publicName: "2 [23]", sentAfter: ["ns1.lan.example.org."] }
 );
 
 const cutAt53 = () => [hosted("example.com.", { "k8s.example.com.": cut("ns1.example.com."), "ns1.example.com.": host("10.0.10.53") }), lanZone("ns2.lan.example.com.", "10.0.10.54")];

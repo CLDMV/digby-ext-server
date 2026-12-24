@@ -19,7 +19,7 @@
  * 7.50 came with S7a, and row 7.56 has a file of its own. The switched-off zone of rows 7.52, 7.53 and 7.57 waits for decision 1.
  */
 
-import { LANC, OUT, asks, classifyBy, down, env, follow, lan, once, out, reject, settle, short, sides } from "../helpers/s7b-env.mjs";
+import { LANC, OUT, OUT_SAME, asks, classifyBy, down, env, follow, lan, once, out, reject, settle, short, sides, wire } from "../helpers/s7b-env.mjs";
 import { T, alias, cut, ent, glue, heldIndex, host, hosted, indexOf, part, recA, recCname, recSig, routed, rr } from "../helpers/s3-zones.mjs";
 
 export const rows = [];
@@ -77,13 +77,14 @@ row(
 			const sentWhileHeld = model.outside.length;
 			api.push(heldIndex(indexOf([zone(true)]), [], 2));
 			seen.push(await step());
-			result.push({ outside: seen.map((pair) => pair[0]), lan: seen.map((pair) => pair[1]), sentWhileHeld });
+			const lanCalls = api.calls.filter((call) => call.options.view === "lan").length;
+			result.push({ outside: seen.map((pair) => pair[0]), lan: seen.map((pair) => pair[1]), sentWhileHeld, lanCalls });
 		}
 		return result;
 	},
 	[
-		{ outside: ["0 [] 10.0.10.60", "2 [23]", "2 [23]"], lan: ["0 [] 10.0.10.60", "0 [] 10.0.10.60", "0 [] 10.0.10.60"], sentWhileHeld: 0 },
-		{ outside: ["0 [3] 10.0.10.60", "2 [23]", "2 [23]"], lan: ["0 [3] 10.0.10.60", "0 [3] 10.0.10.60", "0 [3] 10.0.10.60"], sentWhileHeld: 0 }
+		{ outside: ["0 [] 10.0.10.60", "2 [23]", "2 [23]"], lan: ["0 [] 10.0.10.60", "0 [] 10.0.10.60", "0 [] 10.0.10.60"], sentWhileHeld: 0, lanCalls: 1 },
+		{ outside: ["0 [3] 10.0.10.60", "2 [23]", "2 [23]"], lan: ["0 [3] 10.0.10.60", "0 [3] 10.0.10.60", "0 [3] 10.0.10.60"], sentWhileHeld: 0, lanCalls: 2 }
 	],
 	30_000
 );
@@ -156,6 +157,47 @@ row(
 		throws: ["2 []", 0, 0],
 		gone: ["2 [14]", 0, 0]
 	}
+);
+
+row(
+	"7.48 a client leaves the LAN, in the same view, with a part in hand that a private server gave: the part isn't used and the name is asked again as from outside",
+	async () => {
+		const first = throughOurs((question, options) => follow(options, question.name, CORP));
+		const api = await env({
+			zones: [lanZone(undefined, { hidden: true }), corp()],
+			views: everyone(LANC, 1),
+			begin: (question, options) => (question.name === WWWNET ? first.begin(question, options) : null),
+			answers: (question, options, call, reached) => (question.name === WWWNET ? first.answers(question, options, call, reached) : part({ answers: [recA(question.name, "10.0.10.31")] }))
+		});
+		api.ask(ask(WWWNET));
+		await api.release((call) => call.n === 1);
+		const second = api.calls.length;
+		api.views(everyone(OUT_SAME, 2));
+		await api.pump();
+		return { second, reply: short(api.last()), asked: api.asked() };
+	},
+	{ second: 2, reply: "2 [23]", asked: [WWWNET, `${CORP}@corp.example.com.`, WWWNET] }
+);
+
+row(
+	"7.48 a client moves to another view with a part in hand that only its old view could get: the part isn't used and the name is asked again",
+	async () => {
+		const first = throughOurs((question, options) => follow(options, question.name, CORP));
+		const x = { "x.lan.example.com.": host("10.0.10.9") };
+		const api = await env({
+			zones: [lanZone(x, { variants: { lan: { nodes: { [NS1]: host("10.0.10.53") } } } }), corp()],
+			views: everyone(LANC, 1),
+			begin: (question, options) => (question.name === WWWNET ? first.begin(question, options) : null),
+			answers: (question, options, call, reached) => (question.name === WWWNET ? first.answers(question, options, call, reached) : part({ answers: [recA(question.name, "10.0.10.31")] }))
+		});
+		api.ask(ask(WWWNET));
+		await api.release((call) => call.n === 1);
+		const second = api.calls.length;
+		api.views(everyone(view("office"), 2));
+		await api.pump();
+		return { second, reply: short(api.last()), asked: api.asked() };
+	},
+	{ second: 2, reply: "2 [23]", asked: [WWWNET, `${CORP}@corp.example.com.`, WWWNET] }
 );
 
 /** An RRSIG with a signature of the size given, so that a part can count as much as a row needs. */
@@ -415,6 +457,37 @@ row(
 			nameAdded: [[APP], 0, [], [`${APP} 300 CNAME x.example.com.`, "x.example.com. 3600 A 10.0.10.7"], []]
 		};
 	})()
+);
+
+row(
+	"7.57 the additional section: a client that loses recursion while it waits gets the referral with the glue of now",
+	async () => {
+		const zones = (address) => [hosted("example.com.", { "sub.example.com.": cut("ns.sub.example.com."), "ns.sub.example.com.": glue(rr(T.A, 300, { address })) })];
+		const api = await env({ zones: zones("10.0.10.53"), views: everyone(LANC, 1) });
+		api.ask(ask("h.sub.example.com."));
+		api.push(indexOf(zones("10.0.10.54")));
+		api.views(everyone(view("lan", { recursion: false }), 2));
+		await api.pump();
+		const reply = wire.decode(api.channel.sent[0].bytes);
+		return { rcode: reply.rcode, glue: reply.additionals.filter((record) => record.type === T.A).map((record) => record.data.address), calls: api.calls.length };
+	},
+	{ rcode: 0, glue: ["10.0.10.54"], calls: 1 }
+);
+
+row(
+	"7.14 a query that joins a running call shares its end: at the call's 4 s it is SERVFAIL 22, 100 ms after it asked, with no second call",
+	async () => {
+		const api = await env();
+		api.ask(ask(APP));
+		api.clock.advance(3900);
+		api.ask(ask(APP), lan(51));
+		await settle();
+		const before = api.channel.sent.length;
+		api.clock.advance(100);
+		await settle();
+		return { before, replies: api.replies().map(short), calls: api.calls.length };
+	},
+	{ before: 0, replies: ["2 [22]", "2 [22]"], calls: 1 }
 );
 
 row(

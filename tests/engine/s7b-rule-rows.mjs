@@ -205,6 +205,36 @@ row(
 );
 
 row(
+	"rule 1: a push that lands between any two microtasks after the answer: the reply is of the zones in place when it is sent",
+	async () => {
+		const version = (n) => indexOf([hosted("example.com.", { "www.example.com.": alias(APP, n * 100) })]);
+		const wrong = [];
+		const seen = new Set();
+		for (let turns = 0; turns <= 16; turns++) {
+			const api = await env({ index: version(1) });
+			const second = version(2);
+			const push = api.channel.sent.push.bind(api.channel.sent);
+			let now = null;
+			api.channel.sent.push = (reply) => {
+				now = api.snap.zones === second ? 2 : 1;
+				return push(reply);
+			};
+			api.ask(ask("www.example.com."));
+			api.calls[0].done(part({ answers: [recA(APP, "203.0.113.7")] }));
+			for (let i = 0; i < turns; i++) await Promise.resolve();
+			api.push(second);
+			await api.release(() => false);
+			const ttl = Number(api.last().answers[0].split(" ")[1]);
+			seen.add(now);
+			if (ttl !== now * 100) wrong.push([turns, ttl, now]);
+		}
+		// both must occur, else the pushes were all too early or all too late to show anything
+		return { wrong, seen: [...seen].sort() };
+	},
+	{ wrong: [], seen: [1, 2] }
+);
+
+row(
 	"rule 3: a part keeps where it was cut: when that zone goes while the second part is waited for, the first is asked again whole",
 	async () => {
 		const answers = (question, options) => (question.name === WWWNET ? follow(options, WWWNET, CORP) : part({ answers: [recA(question.name, "10.0.10.31")] }));
@@ -238,6 +268,31 @@ row(
 		return { rcode: reply.rcode, end: reply.answers.filter((line) => line.includes(" A ")), calls: api.calls.length, large: api.counters().parts ?? null };
 	},
 	{ rcode: 0, end: ["two.corp.example.com. 300 A 10.0.10.31"], calls: 4, large: null }
+);
+
+row(
+	"rule 4: of two unused parts that are too much together the older goes: the newer is still used without a call",
+	async () => {
+		const names = ["a.example.net.", "b.example.net.", "c.example.net."];
+		const big = (name) => {
+			const sig = recSig(name, T.A, "example.net.", { ttl: 0 });
+			return { ...sig, data: { ...sig.data, signature: new Uint8Array(40_000) } };
+		};
+		const site = (target) => indexOf([hosted("example.com.", { "www.example.com.": alias(target) })]);
+		// TTL 0: the cache keeps nothing, so only a part in hand saves a call
+		const run = async (last) => {
+			const api = await env({ index: site(names[0]), transport: "tcp", answers: (question) => part({ answers: [recA(question.name, "203.0.113.7", 0), big(question.name)] }) });
+			api.ask(ask("www.example.com."));
+			for (const target of [names[1], names[2], last]) {
+				api.push(site(target));
+				await api.release();
+			}
+			await api.pump();
+			return [api.last().rcode, api.calls.length];
+		};
+		return { newer: await run(names[1]), older: await run(names[0]) };
+	},
+	{ newer: [0, 3], older: [0, 4] }
 );
 
 row(
@@ -299,6 +354,25 @@ row(
 		return { seen, late, calls: api.calls.length };
 	},
 	{ seen: [300, 299, 299, 298, 0], late: [], calls: 1 }
+);
+
+row(
+	"rule 9: a denial whose SOA has a TTL of a day and a MINIMUM of 300 s: no client keeps it past the end of the entry",
+	async () => {
+		const api = await env({ answers: () => part({ rcode: 3, authorities: [soaOf("example.net.", 86_400, 300)] }) });
+		const seen = [];
+		let at = 0;
+		for (const after of [0, 100_000, 299_000]) {
+			api.clock.advance(after - at);
+			at = after;
+			await once(api, ask(APP));
+			// RFC 2308 section 5: a client keeps a denial for the smaller of the SOA's TTL and its MINIMUM
+			const keeps = Math.min(Number(api.last().authorities[0].split(" ")[1]), 300);
+			seen.push(at / 1000 + keeps);
+		}
+		return { seen, calls: api.calls.length };
+	},
+	{ seen: [300, 300, 300], calls: 1 }
 );
 
 row(

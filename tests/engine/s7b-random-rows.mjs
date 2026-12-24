@@ -21,6 +21,9 @@
  *
  * Two things are kept out of the comparison, both by decision: a stored failure (no call fails here), and an answer from a server
  * that public DNS named and a zone later covers (the one server the resolver asks `address` about is always in a hosted zone).
+ *
+ * The random worlds have no DS question, no DO or CD bit, no query without RD, no failing call and no name server inside a stub
+ * zone. The numbered rows of the other files cover those.
  */
 
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -37,6 +40,8 @@ const VIEWS = [
 	{ view: "lan", recursion: true, internal: false, isLan: true },
 	{ view: "guest", recursion: true, internal: false, isLan: false },
 	{ view: "guest", recursion: false, internal: false, isLan: false },
+	// the LAN's own view from outside: only the LAN part of a key tells the two apart
+	{ view: "lan", recursion: true, internal: false, isLan: false },
 	{ view: "office", recursion: true, internal: true, isLan: true }
 ];
 
@@ -61,7 +66,7 @@ function worlds(seed) {
 		if (yes(0.6)) list.push(hosted("lan.example.com.", nodesOf("lan.example.com."), { hidden: yes(0.6) }));
 		if (yes(0.6)) list.push(routed("corp.example.net.", pick(["forward", "stub"]), { views: yes(0.6) ? "*" : ["lan"], hidden: yes(0.4), fingerprint: String(Math.floor(random() * 3)).padStart(64, "0") }));
 		const index = indexOf(list);
-		if (yes(0.15) && list.length > 1) return heldIndex(index, [{ zone: "example.com.", everyone: yes(0.5) }], ++strict);
+		if (yes(0.15) && list.length > 1) return heldIndex(index, [{ zone: pick(["example.com.", "infra.example.org."]), everyone: yes(0.5) }], ++strict);
 		return Object.freeze({ ...index, strict });
 	};
 	const views = () => {
@@ -209,6 +214,7 @@ const FAULTS = {
 	],
 	"a check without stop": [["partFor(parts, name, { zones: index, address, stop })", "partFor(parts, name, { zones: index, address })"]],
 	"a part used without a check": [["if (part !== null && !cache.check(part, query)) {", "if (part !== null && !query) {"]],
+	"the LAN not in the key": [["lan: client.isLan, route: pending.route?.id", "lan: true, route: pending.route?.id"]],
 	"the client not classified again": [["client = classify(g, q.from.address, q.channel.listener);", "client = q.who ??= classify(g, q.from.address, q.channel.listener);"]]
 };
 
@@ -240,8 +246,29 @@ async function cutGone(create) {
 	return api.last().answers.at(-1) !== `${target} 300 A 203.0.113.7`;
 }
 
+/**
+ * The second fault the random worlds may not meet, their public DNS being the same from inside and outside: a client leaves the LAN,
+ * in the same view, with a part in hand that only the LAN could have got. With the LAN out of the key the part is used.
+ */
+async function leftTheLan(create) {
+	const [first, target, ns] = ["www.example.net.", "host.corp.example.com.", "ns1.lan.example.com."];
+	const answers = (question, options) => {
+		if (question.name !== first) return part({ answers: [recA(question.name, "10.0.10.31")] });
+		if (options.address(ns, null) === null) throw Object.assign(new Error("unreachable"), { code: "unreachable" });
+		return follow(options, first, target);
+	};
+	const zones = [hosted("lan.example.com.", { [ns]: host("10.0.10.53") }, { hidden: true }), routed("corp.example.com.")];
+	const sideOf = (client, version) => Object.freeze({ version, classify: () => client });
+	const api = await env({ zones, views: sideOf(VIEWS[0], 1), answers, create });
+	api.ask({ name: first });
+	await api.release();
+	api.views(sideOf(VIEWS[3], 2));
+	await api.pump();
+	return api.last().rcode !== 2;
+}
+
 row(
-	"7.56 the comparison notices each of four faults built into the engine",
+	"7.56 the comparison notices each of five faults built into the engine",
 	async () => {
 		const noticed = {};
 		let n = 0;
@@ -256,6 +283,10 @@ row(
 					console.log("7.56 a check without stop: noticed by the random worlds alone:", noticed[fault]);
 					noticed[fault] ||= await cutGone(create);
 				}
+				if (fault === "the LAN not in the key") {
+					console.log("7.56 the LAN not in the key: noticed by the random worlds alone:", noticed[fault]);
+					noticed[fault] ||= await leftTheLan(create);
+				}
 			} finally {
 				await rm(folder, { recursive: true, force: true });
 			}
@@ -266,6 +297,7 @@ row(
 		"finishing on the generation the query began with": true,
 		"a check without stop": true,
 		"a part used without a check": true,
+		"the LAN not in the key": true,
 		"the client not classified again": true
 	},
 	600_000
