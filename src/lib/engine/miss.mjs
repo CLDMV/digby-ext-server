@@ -252,7 +252,7 @@ function copyFrom(value, depth = 0) {
  * @param {object} options.cache - the cache of cache.mjs
  * @param {Function | null} options.resolve - section 3.3, or null while there is no resolver
  * @param {(client: object) => string} [options.network] - the key a client counts under in `pending.client` and `pending.internal`
- *   (CLDMV/digby#80), called once for each query that counts. The default is the client's own address. `engine.mjs` passes one that
+ *   (CLDMV/digby#80), called once for each query that counts. The default is the client's own address. The one for the engine
  *   groups an outside IPv6 client by its /56; a key that is not a string, or a call that throws, counts as the address (and a fault)
  * @returns {{ fetch: Function, flush: Function, configure: Function, size: Function, close: Function }}
  */

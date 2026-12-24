@@ -16,7 +16,7 @@
 /**
  * @fileoverview CLDMV/digby#80: queries waiting, calls started and lookups are counted per network for an outside IPv6 client (its
  * /56), per address for an IPv4 client and for every internal client. `miss.mjs` takes the key as the option `network`; the function
- * `groupOf` below is what `engine.mjs` passes. No sleeps: the clock stand-in and held calls end every wait.
+ * `groupOf` below is what `engine.mjs` is to pass. No sleeps: the clock stand-in and held calls end every wait.
  */
 
 import { describe, expect, it } from "vitest";
@@ -40,16 +40,18 @@ function textOf(octets) {
 	return groups.join(":");
 }
 
-/** What `engine.mjs` passes as `network`: the /56 of an outside IPv6 client, the address of everyone else. */
-function groupOf(client) {
-	if (client.internal === true || client.octets === null || client.octets === undefined || client.octets.length === 4) return client.address;
-	return networkOf(client.octets);
+/** The lines for `engine.mjs` to pass as `network`: the /56 of an outside IPv6 client, the address of everyone else. */
+function groupOf({ internal, address }) {
+	if (internal) return address;
+	const groups = address.split(":");
+	if (groups.length !== 8) return address;
+	return `${groups[0]}:${groups[1]}:${groups[2]}:${Number.parseInt(groups[3], 16) >> 8}/56`;
 }
 
-/** A client as `engine.mjs` hands it to `fetch`: the canonical text, and the octets it parsed. */
+/** A client as `engine.mjs` hands it to `fetch`: the canonical text of the parsed address. */
 function clientOf(address, internal = false) {
 	const octets = parseAddress(address);
-	return { view: "lan", isLan: false, internal, address: octets === null ? address : textOf(octets), octets };
+	return { view: "lan", isLan: false, internal, address: octets === null ? address : textOf(octets) };
 }
 
 /** The n-th address of site `site` (one /56): `sub` picks the /64 inside it. */
@@ -169,6 +171,31 @@ describe("digby#80 a network counts as one for an outside IPv6 client", () => {
 	});
 });
 
+describe("digby#80 the lines for engine.mjs", () => {
+	it("80.25 they group outside addresses exactly as `network` of address.mjs groups them, and leave every other one alone", () => {
+		const rand = seeded(80);
+		const hex = (limit) => Math.floor(rand() * limit).toString(16);
+		const byKey = new Map();
+		const byNetwork = new Map();
+		const drawn = new Set();
+		for (let i = 0; i < 4000; i++) {
+			const octets = parseAddress(`2001:db8:${hex(3)}:${hex(1024)}::${hex(65536)}`);
+			const address = textOf(octets);
+			const key = groupOf({ internal: false, address });
+			const net = networkOf(octets);
+			expect(byKey.get(key) ?? net).toBe(net);
+			expect(byNetwork.get(net) ?? key).toBe(key);
+			byKey.set(key, net);
+			byNetwork.set(net, key);
+			drawn.add(address);
+			expect(groupOf({ internal: true, address })).toBe(address);
+		}
+		expect(drawn.size).toBeGreaterThan(3900);
+		expect(byKey.size).toBeGreaterThan(10);
+		for (const address of ["10.0.10.7", "", "2001:db8::zz"]) expect(groupOf({ internal: false, address })).toBe(address);
+	});
+});
+
 describe("digby#80 what stays per address", () => {
 	it("80.5 IPv4 neighbours are not counted together: 101 addresses of one /24 all wait, one address stops at its 101st", async () => {
 		const env = make();
@@ -223,10 +250,7 @@ describe("digby#80 what stays per address", () => {
 			expect(await ask(env, { address: text })).toMatchObject({ reason: "limit" });
 		}
 		expect(env.miss.size().waiting).toBe(6);
-		const none = { view: "lan", isLan: false, internal: false };
-		ask(env, { client: { ...none } });
-		ask(env, { client: { ...none, address: "" } });
-		expect(await ask(env, { client: { ...none } })).toMatchObject({ reason: "limit" });
+		expect(env.stats.fault).toBe(0);
 		await finish(env);
 	});
 });
@@ -498,8 +522,8 @@ describe("digby#80 a run against a plain reference", () => {
 		}
 		const faults = {
 			"per address": (client) => client.address,
-			"/48": (client) => (client.internal || client.octets.length === 4 ? client.address : client.octets.slice(0, 6).join(".")),
-			"internal by network": (client) => (client.octets.length === 4 ? client.address : networkOf(client.octets))
+			"/48": (client) => (client.internal || !client.address.includes(":") ? client.address : client.address.split(":").slice(0, 3).join(":")),
+			"internal by network": (client) => groupOf({ ...client, internal: false })
 		};
 		const found = {};
 		for (const [name, network] of Object.entries(faults)) {
