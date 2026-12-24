@@ -300,7 +300,7 @@ export function createCache({ clock, policy, reply, format, stats }) {
 	 * Otherwise an answer cut at a zone of ours (`next`) holds only while the query's `stop` still says that name is ours: with no
 	 * `stop` it is not asked, and a `stop` that throws counts as no. Then, when the call asked nothing, it holds; when it asked
 	 * too much to note, it holds for no other zones; else the query's own `address` is asked for each line, and the entry is good
-	 * only when every answer is the same. A good entry is remembered as checked, unless `write` is false.
+	 * only when every answer is the same. A good entry is remembered as checked, unless `write` is false or it was cut and `stop` was not asked.
 	 */
 	function holds(entry, context, write) {
 		const { zones, address, stop } = context;
@@ -330,7 +330,7 @@ export function createCache({ clock, policy, reply, format, stats }) {
 				if (said !== line.said) return false;
 			}
 		} else if (!cut) return true;
-		if (write && zones !== undefined) entry.checked = zones;
+		if (write && zones !== undefined && (next === null || cut)) entry.checked = zones;
 		return true;
 	}
 

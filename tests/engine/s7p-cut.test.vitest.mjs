@@ -265,4 +265,14 @@ describe("S7p an answer cut at a zone of ours (MEDIUM 2)", () => {
 		expect((await again).entry.answer.next).toBeNull();
 		expect(env.stats.fault).toBe(0);
 	});
+
+	it("7p.16 a query with no stop does not vouch for the cut: the next query under the same index still asks its own stop", () => {
+		const env = make();
+		const entry = store(env, {}, { asked: [{ host: "ns1.lan.example.com.", from: null, said: "10.0.10.53" }] });
+		const zones = {};
+		const no = stopper(false);
+		expect(env.cache.check(entry, { zones, address: inside })).toBe(true);
+		expect(env.cache.check(entry, { zones, address: inside, stop: no })).toBe(false);
+		expect(no.names).toEqual([CUT]);
+	});
 });
