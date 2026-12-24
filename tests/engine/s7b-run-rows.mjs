@@ -146,9 +146,10 @@ row(
 		const api = await env({ zones: [lanZone({ hidden: true })], views: sides(OUT_SAME), answers: publicAlias });
 		const inside = (await api.answer(ask("www.example.net."))).answers;
 		const outside = (await api.answer(ask("www.example.net."), out())).answers;
-		return { inside, outside };
+		// the name itself is asked for each side: a LAN client's part, cut at our zone, never serves a client outside
+		return { inside, outside, asked: api.asked() };
 	},
-	{ inside: ["www.example.net. 300 CNAME host.lan.example.com.", `${HOSTLAN} 3600 A 10.0.10.20`], outside: ["www.example.net. 300 CNAME host.lan.example.com.", `${HOSTLAN} 300 A 203.0.113.7`] }
+	{ inside: ["www.example.net. 300 CNAME host.lan.example.com.", `${HOSTLAN} 3600 A 10.0.10.20`], outside: ["www.example.net. 300 CNAME host.lan.example.com.", `${HOSTLAN} 300 A 203.0.113.7`], asked: ["www.example.net.", "www.example.net."] }
 );
 
 row(

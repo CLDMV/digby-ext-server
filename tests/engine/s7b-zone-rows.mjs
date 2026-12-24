@@ -340,8 +340,6 @@ function servers(walk, at = "10.0.10.53") {
 /** The route's own servers: their addresses, and for one without any, what `address` says for its name. */
 const ofRoute = (options, reach) => options.route.servers.flatMap((server) => (server.addresses.length > 0 ? server.addresses : reach(options, server.name, options.route)));
 
-const lanZone = (name = "ns1.lan.example.com.", address = "10.0.10.53") => hosted("lan.example.com.", { [name]: host(address) }, { hidden: true });
-
 row(
 	"7.39 a cut served from a private hosted zone: the LAN client's server is asked; a client outside in the same view never gets the address or what that server said, and the server's name is sent out only when public DNS gave it",
 	async () => {
@@ -359,7 +357,8 @@ row(
 	{ inside: ["0 [] 10.0.10.60", "0 [] 10.0.10.60"], delegated: "2 [23]", sentOut: [], publicName: "2 [23]", sentAfter: ["ns1.lan.example.org."] }
 );
 
-const cutAt53 = () => [hosted("example.com.", { "k8s.example.com.": cut("ns1.example.com."), "ns1.example.com.": host("10.0.10.53") }), lanZone("ns2.lan.example.com.", "10.0.10.54")];
+/** The private zone has no zone of ours above it: a client outside is told "no address" only because of who gave the name. */
+const cutAt53 = () => [hosted("example.com.", { "k8s.example.com.": cut("ns1.example.com."), "ns1.example.com.": host("10.0.10.53") }), hosted("lan.example.org.", { "ns2.lan.example.org.": host("10.0.10.54") }, { hidden: true })];
 const APP_DEV = "app.dev.k8s.example.com.";
 /** What the server at 10.0.10.53 refers to, and what follows: each step names the server that gave the next name. */
 const referred = (options, reach, ...hosts) => {
@@ -376,9 +375,9 @@ row(
 	"7.44 a private server that names a private host, directly and through a stub zone: SERVFAIL, and the name is never sent out",
 	async () => {
 		const model = servers((question, options, reach) => {
-			if (options.route !== null) return referred(options, reach, "ns2.lan.example.com.");
+			if (options.route !== null) return referred(options, reach, "ns2.lan.example.org.");
 			const [stub] = reach(options, "ns.corp.example.net.", null);
-			return reach(options, "ns2.lan.example.com.", { kind: stub.kind, zone: stub.zone });
+			return reach(options, "ns2.lan.example.org.", { kind: stub.kind, zone: stub.zone });
 		}, "10.0.10.54");
 		const api = await env({ zones: [...cutAt53(), routed("corp.example.net.", "stub")], begin: model.begin, answers: model.answers });
 		const seen = [await once(api, ask(APP_DEV), out()), await once(api, ask("www.example.net."), out())];
@@ -392,7 +391,7 @@ row(
 row(
 	"7.45 the same one step further, through a public server name: that name is looked up outside, the private one never",
 	async () => {
-		const model = servers((question, options, reach) => referred(options, reach, "ns.example.net.", "ns2.lan.example.com."), "10.0.10.54");
+		const model = servers((question, options, reach) => referred(options, reach, "ns.example.net.", "ns2.lan.example.org."), "10.0.10.54");
 		const api = await env({ zones: cutAt53(), begin: model.begin, answers: model.answers });
 		const seen = await once(api, ask(APP_DEV), out());
 		const sent = [...model.outside];

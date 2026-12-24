@@ -98,6 +98,8 @@ row(
 		api.ask(ask(WWWNET), out(51));
 		api.push(heldIndex(indexOf([lanZone()]), [{ zone: "lan.example.com.", everyone: false }]));
 		api.ask(ask(WWWNET), out(52));
+		// the call of before the hold ends first: the two who waited for it join the call of after it, and start none
+		await api.release((call) => call.n === 1);
 		await api.pump();
 		return { replies: api.replies().map(short), calls: api.calls.length };
 	},
