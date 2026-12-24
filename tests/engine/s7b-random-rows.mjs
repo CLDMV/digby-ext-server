@@ -14,18 +14,19 @@
  */
 
 /**
- * @fileoverview Row 7.56 of the query engine (CLDMV/digby#13, slice S7b), the main proof: many clients ask ONE engine, which shares
- * one cache and one set of running calls between them, while the zones and views change. Every reply is compared, at the moment it is
- * sent, with what a fresh engine under the snapshots of that moment answers, TTLs and extended errors aside. The first of its two seeds is then
- * run again with each of five faults built into a copy of the engine, up to the first wrong reply, and each fault has to be noticed. Two of them ("a check without stop" and "the LAN
- * not in the key") have a scenario of their own for when the random worlds miss them, judged by one expected record or response code
- * and not by a fresh engine.
+ * @fileoverview Row 7.56 of the query engine (CLDMV/digby#13, slice S7b), the main proof: many clients ask ONE engine, which
+ * shares one cache and one set of running calls between them, while the zones and views change. Every reply is compared, at the
+ * moment it is sent, with what a fresh engine under the snapshots of that moment answers, TTLs and extended errors aside. The
+ * first of its two seeds is then run again with each of five faults built into a copy of the engine, up to the first wrong reply,
+ * and each fault has to be noticed. Two of them ("a check without stop" and "the LAN not in the key") have a scenario of their own
+ * for when the random worlds miss them, judged by one expected record or response code and not by a fresh engine.
  *
  * A SERVFAIL where the fresh engine answers is not counted as a wrong reply: it is listed by its extended error, and only 22 (the
  * time-out) is accepted.
  *
- * Two things are kept out of the comparison, both by decision: a stored failure (the stand-in server never fails), and an answer from a server
- * that public DNS named and a zone later covers (the one server the resolver asks `address` about is always in a hosted zone).
+ * Two things are kept out of the comparison, both by decision: a stored failure (the stand-in server never fails), and an answer
+ * from a server that public DNS named and a zone later covers (the one server the resolver asks `address` about is always in a
+ * hosted zone).
  *
  * The random worlds have no DS question, no DO or CD bit, no query without RD, no failing call and no name server inside a stub
  * zone. The numbered rows of the other files cover those.
