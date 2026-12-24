@@ -246,21 +246,31 @@ function lifetimeOf(answer, info, policy) {
 }
 
 /**
- * The answer as it is kept (CLDMV/digby#79). A client keeps a "no" for the smaller of the SOA's TTL and its MINIMUM (RFC 2308
- * section 5), and ageing lowers only the TTL. So in a negative answer no record of the authority section keeps a TTL above the
- * entry's lifetime: what goes out is then never more than the time the entry has left. The signatures and NSEC records there are
- * lowered too (RFC 4035 section 5.3.3); the CNAMEs in front keep their own TTLs. The records that change are new objects, the
- * resolver's own are left as they were. An answer that is not negative, has no lifetime or has nothing to lower comes back as it is.
+ * The answer as it is kept, so that no TTL sent outlives the entry where it must not. The records that change are new objects, the
+ * resolver's own are left as they were; an answer with no lifetime or with nothing to lower comes back as it is.
+ *
+ * A negative answer (CLDMV/digby#79): a client keeps a "no" for the smaller of the SOA's TTL and its MINIMUM (RFC 2308 section 5),
+ * and ageing lowers only the TTL. So no record of its authority section keeps a TTL above the entry's lifetime; the signatures and
+ * NSEC records there are lowered too (RFC 4035 section 5.3.3). The CNAMEs in front keep their own TTLs.
+ *
+ * A positive answer (CLDMV/digby#95): only when `cache.ttl.max` is what limits the lifetime, which is when even its lowest TTL is
+ * above it, is every record lowered to it. A lifetime that comes from the lowest TTL leaves the higher ones as they are, and
+ * `cache.ttl.min` never raises a TTL that is sent.
  * @param {object} answer - what the resolver returned
  * @param {{ type: number }} info
  * @param {number | null} ttl - the lifetime, from `lifetimeOf`
  * @returns {object}
  */
 function capped(answer, info, ttl) {
-	if (ttl === null || !isNegative(answer, info)) return answer;
+	if (ttl === null) return answer;
+	const negative = isNegative(answer, info);
+	if (!negative && !(lowest([...answer.answers, ...answer.authorities]) > ttl)) return answer;
 	const max = Math.max(0, Math.floor(ttl));
-	if (!answer.authorities.some((record) => record.ttl > max)) return answer;
-	return { ...answer, authorities: answer.authorities.map((record) => (record.ttl > max ? { ...record, ttl: max } : record)) };
+	const over = (record) => record.ttl > max;
+	const lower = (list) => (list.some(over) ? list.map((record) => (over(record) ? { ...record, ttl: max } : record)) : list);
+	const answers = negative ? answer.answers : lower(answer.answers);
+	const authorities = lower(answer.authorities);
+	return answers === answer.answers && authorities === answer.authorities ? answer : { ...answer, answers, authorities };
 }
 
 /**
