@@ -246,30 +246,26 @@ function lifetimeOf(answer, info, policy) {
 }
 
 /**
- * The answer as it is kept, so that no TTL sent outlives the entry where it must not. The records that change are new objects, the
- * resolver's own are left as they were; an answer with no lifetime or with nothing to lower comes back as it is.
+ * The answer as it is kept: no TTL in it is above `cache.ttl.max`, and no "no" outlives its entry. The records that change are new
+ * objects, the resolver's own are left as they were; an answer with nothing to lower comes back as it is.
+ *
+ * `cache.ttl.max` (CLDMV/digby#95): every record above it goes out with it, in both sections, whatever the answer is. A record
+ * below it keeps its own TTL, above the entry's lifetime too, and `cache.ttl.min` never raises a TTL that is sent.
  *
  * A negative answer (CLDMV/digby#79): a client keeps a "no" for the smaller of the SOA's TTL and its MINIMUM (RFC 2308 section 5),
- * and ageing lowers only the TTL. So no record of its authority section keeps a TTL above the entry's lifetime; the signatures and
- * NSEC records there are lowered too (RFC 4035 section 5.3.3). The CNAMEs in front keep their own TTLs.
- *
- * A positive answer (CLDMV/digby#95): only when `cache.ttl.max` is what limits the lifetime, which is when even its lowest TTL is
- * above it, is every record lowered to it. A lifetime that comes from the lowest TTL leaves the higher ones as they are, and
- * `cache.ttl.min` never raises a TTL that is sent.
+ * and ageing lowers only the TTL. So no record of its authority section keeps a TTL above the entry's lifetime either; the
+ * signatures and NSEC records there are lowered too (RFC 4035 section 5.3.3). The CNAMEs in front are held to `cache.ttl.max` only.
  * @param {object} answer - what the resolver returned
  * @param {{ type: number }} info
  * @param {number | null} ttl - the lifetime, from `lifetimeOf`
+ * @param {number} most - `cache.ttl.max`
  * @returns {object}
  */
-function capped(answer, info, ttl) {
-	if (ttl === null) return answer;
-	const negative = isNegative(answer, info);
-	if (!negative && !(lowest([...answer.answers, ...answer.authorities]) > ttl)) return answer;
-	const max = Math.max(0, Math.floor(ttl));
-	const over = (record) => record.ttl > max;
-	const lower = (list) => (list.some(over) ? list.map((record) => (over(record) ? { ...record, ttl: max } : record)) : list);
-	const answers = negative ? answer.answers : lower(answer.answers);
-	const authorities = lower(answer.authorities);
+function capped(answer, info, ttl, most) {
+	const lower = (list, max) => (list.some((record) => record.ttl > max) ? list.map((record) => (record.ttl > max ? { ...record, ttl: max } : record)) : list);
+	const under = ttl !== null && isNegative(answer, info) ? Math.max(0, Math.min(Math.floor(ttl), most)) : most;
+	const answers = lower(answer.answers, most);
+	const authorities = lower(answer.authorities, under);
 	return answers === answer.answers && authorities === answer.authorities ? answer : { ...answer, answers, authorities };
 }
 
@@ -559,7 +555,7 @@ export function createCache({ clock, policy, reply, format, stats }) {
 			const now = clock.now();
 			// made first, so an answer that can't be kept leaves the older entry as it was
 			const ttl = lifetimeOf(answer, info, current);
-			const entry = makeEntry(key, info, capped(answer, info, ttl), now, ttl ?? 0, null, call);
+			const entry = makeEntry(key, info, capped(answer, info, ttl, current.cache.ttl.max), now, ttl ?? 0, null, call);
 			const old = entries.get(key);
 			if (old !== undefined) remove(old);
 			if (ttl === null || ttl <= 0 || closed) return entry;
@@ -577,7 +573,7 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		 */
 		transient(info, answer, call) {
 			const ttl = lifetimeOf(answer, info, current);
-			return makeEntry("", info, capped(answer, info, ttl), clock.now(), ttl ?? 0, null, call);
+			return makeEntry("", info, capped(answer, info, ttl, current.cache.ttl.max), clock.now(), ttl ?? 0, null, call);
 		},
 
 		/**
