@@ -27,6 +27,15 @@ const TYPE_RRSIG = 46;
 const TYPE_ANY = 255;
 /** Lookups that may ask servers at once (section 8.2). */
 const ISOLATED_LIMIT = 20;
+/**
+ * What a client counts under when nothing else is given: its own address.
+ * @param {{ address?: string }} client
+ * @returns {string}
+ */
+function addressOf(client) {
+	return client.address ?? "";
+}
+
 /** The most different questions to `address` one call may note (clause 1). A call that asked more keeps nothing. */
 const ASKED_LIMIT = 64;
 
@@ -242,20 +251,23 @@ function copyFrom(value, depth = 0) {
  * @param {object} options.policy - `pending.*` and `stale.*` are read
  * @param {object} options.cache - the cache of cache.mjs
  * @param {Function | null} options.resolve - section 3.3, or null while there is no resolver
+ * @param {(client: object) => string} [options.network] - the key a client counts under in `pending.client` and `pending.internal`
+ *   (CLDMV/digby#80), called once for each query that counts. The default is the client's own address. `engine.mjs` passes one that
+ *   groups an outside IPv6 client by its /56; a key that is not a string, or a call that throws, counts as the address (and a fault)
  * @returns {{ fetch: Function, flush: Function, configure: Function, size: Function, close: Function }}
  */
-export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
+export function createMiss({ stats, clock, timers, policy, cache, resolve, network = addressOf }) {
 	let current = policy;
 	let closed = false;
 	/** @type {Map<string, object>} the calls that hold a place for their key: the ones others may join */
 	const calls = new Map();
 	/** @type {Set<object>} every call a client's query started and that has not ended, in a place or not */
 	const open = new Set();
-	/** @type {Map<string, number>} open calls, by the address of the query that started them */
+	/** @type {Map<string, number>} open calls, by the key of the query that started them */
 	const openPerAddress = new Map();
 	/** @type {Set<object>} the isolated calls, which nobody joins */
 	const isolatedCalls = new Set();
-	/** @type {Map<string, number>} queries waiting, by client address */
+	/** @type {Map<string, number>} queries waiting, by the key of the client (`network`) */
 	const perAddress = new Map();
 	let waiting = 0;
 	/** lookups waiting on a client's call: they count with the isolated calls (section 21.5) */
@@ -264,9 +276,10 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 	function release(waiter) {
 		waiting--;
 		stats.pending.now--;
-		const left = perAddress.get(waiter.address) - 1;
-		if (left === 0) perAddress.delete(waiter.address);
-		else perAddress.set(waiter.address, left);
+		// back under the key it was taken with, whatever the client is now
+		const left = perAddress.get(waiter.counted) - 1;
+		if (left === 0) perAddress.delete(waiter.counted);
+		else perAddress.set(waiter.counted, left);
 	}
 
 	function settle(waiter, result) {
@@ -442,7 +455,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 		call.asked.set(id, { host, from: copyFrom(from), said });
 	}
 
-	function startCall(args, isolated) {
+	function startCall(args, isolated, counted) {
 		const { key, question, route, client, stop, address, dnssec, strict, zones } = args;
 		const controller = new AbortController();
 		const info = {
@@ -463,7 +476,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 			zones,
 			address,
 			stop,
-			starter: client.address ?? "",
+			starter: counted,
 			controller,
 			waiters: new Set(),
 			asked: new Map(),
@@ -588,12 +601,22 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 		// an isolated call may wait for a running call, but is never joined itself. A query joins a call only with the same `strict`.
 		const running = calls.get(key);
 		const join = running !== undefined && running.strict === strict;
-		const address = client.address ?? "";
+		// one key for the query, made once: every count it takes is given back under it
+		let counted = "";
 		if (!isolated) {
+			try {
+				counted = network(client);
+			} catch {
+				counted = null;
+			}
+			if (typeof counted !== "string") {
+				counted = client.address ?? "";
+				stats.fault++;
+			}
 			const cap = client.internal ? current.pending.internal : current.pending.client;
-			let over = waiting >= current.pending.total || (perAddress.get(address) ?? 0) >= cap;
+			let over = waiting >= current.pending.total || (perAddress.get(counted) ?? 0) >= cap;
 			// a new call has limits of its own: a call outlives the query that started it (section 21.5)
-			if (!over && !join) over = open.size >= current.pending.total || (openPerAddress.get(address) ?? 0) >= cap;
+			if (!over && !join) over = open.size >= current.pending.total || (openPerAddress.get(counted) ?? 0) >= cap;
 			if (over) {
 				stats.pending.refused++;
 				return Promise.resolve(old !== null ? stale(old, "limit") : failed(null, "limit"));
@@ -608,7 +631,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 				resolve: done,
 				key,
 				isolated,
-				address,
+				counted,
 				zones,
 				asker: args.address,
 				stop: args.stop,
@@ -623,9 +646,9 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve }) {
 			if (!isolated) {
 				waiting++;
 				stats.pending.now++;
-				perAddress.set(address, (perAddress.get(address) ?? 0) + 1);
+				perAddress.set(counted, (perAddress.get(counted) ?? 0) + 1);
 			}
-			const call = join ? running : startCall(args, isolated);
+			const call = join ? running : startCall(args, isolated, counted);
 			if (isolated && join) {
 				waiter.joined = true;
 				joiners++;
