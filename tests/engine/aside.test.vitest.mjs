@@ -217,16 +217,17 @@ describe("where a name server is", () => {
 	});
 
 	it("row 18: below the delegation in use nothing else gets an answer from us", () => {
-		const index = zoneOf({ "sub.example.com.": cut(NS1), "ns2.sub.example.com.": glue(a("10.0.10.54")) });
+		const both = marked(glue(a("10.0.10.55"), aaaa("2001:db8::55")), { types: [T.CNAME], rest: true });
+		const index = zoneOf({ "sub.example.com.": cut(NS1), "ns2.sub.example.com.": glue(a("10.0.10.54")), "ns3.sub.example.com.": both });
 		const nodes = { "sub.example.com.": cut(NS1) };
 		const full = { ...nodes, [NS1]: marked(glue(), { types: [T.A] }) };
 		// the copy for clients outside doesn't have the node
 		const apex = hosted(Z).variants.all.nodes[Z];
 		const stripped = indexOf([hosted(Z, full, { stripped: { all: { nodes: { [Z]: apex, ...nodes } } } })]);
 		expect(
-			{ noNode: at(index, NS1, FROM), noMark: at(index, "ns2.sub.example.com.", FROM), outside: at(stripped, NS1, FROM, outside()) },
+			{ noNode: at(index, NS1, FROM), noMark: at(index, "ns2.sub.example.com.", FROM), noneClosed: at(index, "ns3.sub.example.com.", FROM), outside: at(stripped, NS1, FROM, outside()) },
 			"row 18"
-		).toEqual({ noNode: null, noMark: null, outside: null });
+		).toEqual({ noNode: null, noMark: null, noneClosed: null, outside: null });
 	});
 });
 
