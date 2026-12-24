@@ -18,7 +18,7 @@
  * client's waiting questions count per /56 and every internal client counts alone. Each row is `{ title, run, expect, timeout }`.
  */
 
-import { OUT, env, short, sides } from "../helpers/s7b-env.mjs";
+import { OUT, env, settle, short, sides } from "../helpers/s7b-env.mjs";
 
 export const rows = [];
 const row = (title, run, expect, timeout = 10_000) => rows.push({ title, run, expect, timeout });
@@ -31,6 +31,8 @@ const views = (client) => Object.freeze({ version: 1, classify: () => client });
 async function crowd(client) {
 	const api = await env({ views: views(client) });
 	for (let n = 1; n <= 101; n++) api.ask({ name: `a${n}.example.net.` }, inside(n));
+	// a refusal is sent a microtask after the question, and no call is let go
+	await settle();
 	const early = api.replies().map(short);
 	api.ask({ name: "next.example.net." }, inside(256));
 	const waiting = api.engine.status().pending.total;
