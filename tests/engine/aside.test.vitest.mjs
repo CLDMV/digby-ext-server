@@ -15,7 +15,7 @@
 
 /**
  * @fileoverview Records set aside (CLDMV/digby#77): what the server does with the mark `aside` on a node and with `held: "outside"` on
- * a snapshot. Rows 1 to 21; rows 22 and 23, through the engine, are in `aside-engine.test.vitest.mjs`. Each row compares one object,
+ * a snapshot. Rows 1 to 21 and 24; rows 22 and 23, through the engine, are in `aside-engine.test.vitest.mjs`. Each row compares one object,
  * and its message names the row.
  */
 
@@ -96,16 +96,21 @@ describe("a closed type and the types beside it", () => {
 
 describe("below", () => {
 	it("row 6: nothing at or below the name is answered, its DS and the glue included", () => {
-		const index = zoneOf({ "sub.example.com.": marked(node(), { types: [T.NS], below: true }), "ns1.sub.example.com.": glue(a("10.0.10.53")) });
+		const index = zoneOf({
+			"sub.example.com.": marked(node(), { types: [T.NS], below: true }),
+			"ns1.sub.example.com.": glue(a("10.0.10.53")),
+			"cut.sub.example.com.": cut("ns1.example.net.")
+		});
 		expect(
 			{
 				ns: ask(index, "sub.example.com.", T.NS),
 				ds: ask(index, "sub.example.com.", T.DS),
 				glue: ask(index, "ns1.sub.example.com.", T.A),
-				deeper: ask(index, "x.y.sub.example.com.", T.A)
+				deeper: ask(index, "x.y.sub.example.com.", T.A),
+				delegated: ask(index, "x.cut.sub.example.com.", T.A)
 			},
 			"row 6"
-		).toEqual({ ns: ERROR, ds: ERROR, glue: ERROR, deeper: ERROR });
+		).toEqual({ ns: ERROR, ds: ERROR, glue: ERROR, deeper: ERROR, delegated: ERROR });
 	});
 
 	it("row 7: below on a wildcard is an error and no fault", () => {
@@ -228,6 +233,21 @@ describe("where a name server is", () => {
 			{ noNode: at(index, NS1, FROM), noMark: at(index, "ns2.sub.example.com.", FROM), noneClosed: at(index, "ns3.sub.example.com.", FROM), outside: at(stripped, NS1, FROM, outside()) },
 			"row 18"
 		).toEqual({ noNode: null, noMark: null, noneClosed: null, outside: null });
+	});
+});
+
+describe("the copy for clients outside", () => {
+	it("row 24: a client outside gets the marks of its own copy and no other", () => {
+		const closed = marked(node(), { types: [T.A] });
+		const apex = hosted(Z).variants.all.nodes[Z];
+		// zones leaves the mark of a private address out of the copy: the name doesn't exist outside
+		const nodes = { "db.example.com.": closed, "shop.example.com.": closed };
+		const index = indexOf([hosted(Z, nodes, { stripped: { all: { nodes: { [Z]: apex, "shop.example.com.": closed } } } })]);
+		const both = (name) => ({ lan: ask(index, name, T.A), outside: ask(index, name, T.A, { who: outside() }) });
+		expect({ db: both("db.example.com."), shop: both("shop.example.com.") }, "row 24").toEqual({
+			db: { lan: ERROR, outside: nxdomain() },
+			shop: { lan: ERROR, outside: ERROR }
+		});
 	});
 });
 

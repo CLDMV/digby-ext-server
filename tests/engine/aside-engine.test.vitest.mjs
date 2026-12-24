@@ -14,7 +14,7 @@
  */
 
 /**
- * @fileoverview Records set aside (CLDMV/digby#77) through the whole engine: rows 22 and 23. Rows 1 to 21 are in
+ * @fileoverview Records set aside (CLDMV/digby#77) through the whole engine: rows 22 and 23. Rows 1 to 21 and 24 are in
  * `aside.test.vitest.mjs`.
  */
 
