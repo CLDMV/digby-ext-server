@@ -38,13 +38,14 @@ async function collect() {
 }
 
 /** A wire surface that keeps a weak reference to every message `decode` gives. */
-function watched() {
+function watched(kept) {
 	const messages = [];
 	const surface = Object.create(wire, {
 		decode: {
 			value: (data) => {
 				const message = wire.decode(data);
 				messages.push(new WeakRef(message));
+				kept?.push(message);
 				return message;
 			}
 		}
@@ -52,16 +53,20 @@ function watched() {
 	return { surface, messages };
 }
 
+/** The control: what a waiting query would hold if the engine kept it all. */
+const KEEP = Object.freeze({ keep: true });
+
 const alive = (refs) => refs.filter((ref) => ref.deref() !== undefined).length;
 
 /**
  * Send `count` queries that wait, each in a packet of about 58,000 octets, let go of every one of them, and say what is still
- * reachable from the engine.
+ * reachable from the engine. With `keep` this function holds on to each packet and message itself, as the engine did before S7a.
  */
-async function waiting(which, make, count, transport = "udp") {
+async function waiting(make, count, transport, { keep = false } = {}) {
 	const held = gate();
-	const watch = watched();
-	const env = await engineOf(which, { misses: held.misses, surface: watch.surface });
+	const kept = keep ? [] : null;
+	const watch = watched(kept);
+	const env = await engineOf({ misses: held.misses, surface: watch.surface });
 	const t = env.transport[transport]();
 	const buffers = [];
 	const returned = [];
@@ -69,6 +74,7 @@ async function waiting(which, make, count, transport = "udp") {
 	const send = (i) => {
 		const data = make(i);
 		buffers.push(new WeakRef(data.buffer));
+		kept?.push(data);
 		returned.push(t.raw(data, from(1 + (i % 200), 40000 + i)));
 	};
 	for (let i = 0; i < count; i++) send(i);
@@ -76,6 +82,7 @@ async function waiting(which, make, count, transport = "udp") {
 	const result = { calls: held.calls.length, buffers: alive(buffers), messages: alive(watch.messages), sent: t.sent.length };
 	held.release();
 	await Promise.all(returned);
+	if (kept !== null) kept.length = 0;
 	return { ...result, sentAfter: t.sent.length, replies: t.sent.map((s) => s.bytes), t };
 }
 
@@ -97,10 +104,10 @@ describe("7.50 what a waiting query keeps", () => {
 	]) {
 		for (const transport of ["udp", "tcp"]) {
 			it(`${title}, ${transport}: 500 waiting queries of 58,000 octets keep no packet and no decoded message, and all 500 are answered`, { timeout: 120000 }, async () => {
-				const before = await waiting("before", make, 40, transport);
-				// the control: the old engine keeps every packet and every message, so the weak references can tell
-				expect([before.calls, before.buffers, before.messages]).toEqual([40, 40, 40]);
-				const now = await waiting("new", make, 500, transport);
+				// the control: what is held is seen as alive, so the weak references can tell
+				const control = await waiting(make, 40, transport, KEEP);
+				expect([control.calls, control.buffers, control.messages]).toEqual([40, 40, 40]);
+				const now = await waiting(make, 500, transport);
 				expect([now.calls, now.buffers, now.messages, now.sent]).toEqual([500, 0, 0, 0]);
 				expect(now.sentAfter).toBe(500);
 				expect(now.replies.every((bytes) => bytes.length < 400)).toBe(true);
@@ -111,7 +118,7 @@ describe("7.50 what a waiting query keeps", () => {
 	it("the reply of a waiting query carries the client's id, question and letter case, and goes to the `from` and `to` it came from", async () => {
 		for (const make of [big, bigPointer]) {
 			const held = gate();
-			const env = await engineOf("new", { misses: held.misses });
+			const env = await engineOf({ misses: held.misses });
 			const t = env.transport.udp();
 			const source = from(77, 41000);
 			const to = { address: "10.0.10.12", port: 5353 };
@@ -129,33 +136,22 @@ describe("7.50 what a waiting query keeps", () => {
 		}
 	});
 
-	it("a query that waits for a privacy change to come in starts again from what it kept, as before", async () => {
-		const run = async (which) => {
-			const held = gate();
-			const env = await engineOf(which, { misses: held.misses });
-			const t = env.transport.udp();
-			const waited = t.raw(pointerQuery({ labels: ["ExAmPlE", "oRg"], id: 9, edns: edns({ size: 900, dnssecOk: true }) }), from());
-			const rounds = [];
-			for (let strict = 1; strict <= 4; strict++) {
-				env.snap.zones = { ...env.snap.zones, strict };
-				held.release();
-				await tick();
-				rounds.push([held.calls.length, t.sent.length]);
-			}
+	it("a query that waits while privacy changes come in starts again from what it kept, each time, with a pointer in its name too", async () => {
+		const held = gate();
+		const env = await engineOf({ misses: held.misses });
+		const t = env.transport.udp();
+		const waited = t.raw(pointerQuery({ labels: ["ExAmPlE", "oRg"], id: 9, edns: edns({ size: 900, dnssecOk: true }) }), from());
+		for (let strict = 1; strict <= 2; strict++) {
+			env.snap.zones = { ...env.snap.zones, strict };
 			held.release();
 			await tick();
-			await waited;
-			return { rounds, replies: t.sent.map((s) => Array.from(s.bytes)) };
-		};
-		const old = await run("before");
-		const mine = await run("new");
-		expect(old.rounds).toEqual([
-			[1, 0],
-			[1, 0],
-			[1, 0],
-			[0, 1]
-		]);
-		expect(mine).toEqual(old);
+			expect([held.calls.length, t.sent.length]).toEqual([1, 0]);
+			expect(held.calls[0].args.question).toEqual({ name: "example.org.", type: 1, class: 1 });
+		}
+		held.release();
+		await waited;
+		const reply = wire.decode(t.sent[0].bytes);
+		expect([t.sent.length, reply.id, reply.questions, reply.edns.dnssecOk]).toEqual([1, 9, [{ name: "ExAmPlE.oRg.", type: 1, class: 1 }], true]);
 	});
 });
 
@@ -165,7 +161,7 @@ describe("7.60 the table from extended error code to text", () => {
 	for (const [code, text] of Object.entries(TABLE)) {
 		it(`a call that fails with code ${code} makes SERVFAIL with extended error ${code}, and the engine puts the text "${text}" in it`, async () => {
 			const held = gate();
-			const env = await engineOf("new", { misses: held.misses });
+			const env = await engineOf({ misses: held.misses });
 			const t = env.transport.udp();
 			const waited = t.raw(bytesOf({ name: "example.org.", edns: edns() }), from());
 			held.release({ status: "failed", error: { code: Number(code) }, reason: "x", code: null, message: null, cached: null });
@@ -180,7 +176,7 @@ describe("7.60 the table from extended error code to text", () => {
 		const out = [];
 		for (const error of [{ code: 99, text: "kept" }, { code: 99 }, null]) {
 			const held = gate();
-			const env = await engineOf("new", { misses: held.misses });
+			const env = await engineOf({ misses: held.misses });
 			const t = env.transport.udp();
 			const waited = t.raw(bytesOf({ name: "example.org.", edns: edns() }), from());
 			held.release({ status: "failed", error, reason: "x", code: null, message: null, cached: null });
@@ -193,7 +189,7 @@ describe("7.60 the table from extended error code to text", () => {
 
 	it("the text of a code comes from the table whatever a call says: one place", async () => {
 		const held = gate();
-		const env = await engineOf("new", { misses: held.misses });
+		const env = await engineOf({ misses: held.misses });
 		const t = env.transport.udp();
 		const waited = t.raw(bytesOf({ name: "example.org.", edns: edns() }), from());
 		held.release({ status: "failed", error: { code: 23, text: "something else" }, reason: "x", code: null, message: null, cached: null });

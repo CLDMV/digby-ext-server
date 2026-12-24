@@ -72,16 +72,15 @@ const MAX_RESTARTS = 3;
 
 /**
  * The octets of a query that a waiting query keeps: the header and the question, when the name of the question has no pointer in it
- * and lies inside the octets; else the header alone, and the reply encodes the question from the decoded one. It is a copy in an array of its own (`slice` of a Buffer is a view), so
- * the rest of the packet and the buffer it came in can go.
+ * and lies inside the octets; else the header alone, and the reply encodes the question from the decoded one. It is a copy in an
+ * array of its own (`slice` of a Buffer is a view), so the rest of the packet and the buffer it came in can go.
  * @param {Uint8Array} data - at least 12 octets
  * @returns {Uint8Array}
  */
 function kept(data) {
 	let at = 12;
 	for (;;) {
-		// a name that runs past the octets is one the decoder refused, so no waiting query has one; this only keeps a misread name from looping
-		/* v8 ignore next */
+		// a query that starts again and waits a second time has only its header left when its name had a pointer in it
 		if (at >= data.length) return new Uint8Array(data.subarray(0, 12));
 		const len = data[at];
 		if (len === 0) return new Uint8Array(data.subarray(0, Math.min(data.length, at + 5)));

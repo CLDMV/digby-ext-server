@@ -14,7 +14,7 @@
  */
 
 /**
- * @fileoverview What the rows of S7a (CLDMV/digby#13) share: an engine of the new source or of the reference (`dev` before S7a), a
+ * @fileoverview What the rows of S7a (CLDMV/digby#13) share: an engine with a channel on each transport, a
  * misses object whose calls wait until a row lets them go, and builders for the queries the rows send, a name with a pointer in it
  * and a packet of 58,000 octets among them.
  */
@@ -38,7 +38,7 @@ export function gate() {
 	return {
 		calls,
 		misses: {
-			fetch: (args) => new Promise((resolve) => calls.push({ args, resolve })),
+			fetch: (args) => new Promise((resolve, reject) => calls.push({ args, resolve, reject })),
 			flush: () => ({ displaced: 0 }),
 			configure() {},
 			size: () => ({ open: calls.length }),
@@ -52,16 +52,16 @@ export function gate() {
 
 /**
  * An engine with a channel on each transport.
- * @param {"new"|"before"} which - the source under `src`, or the reference
  * @param {object} [args]
+ * @param {Function|null} [args.create] - another `createEngine` than the one under `src`, for the proof's random run
  * @param {object} [args.misses]
  * @param {object} [args.policy]
  * @param {object} [args.surface] - a wire surface to give the engine in place of the real one
  * @param {number} [args.seed]
  * @returns {Promise<{ engine: object, transport: object, snap: object, clock: object }>}
  */
-export async function engineOf(which, { misses, policy = OPEN, surface = wire, seed = 1 } = {}) {
-	const { createEngine } = await (which === "new" ? import("../../src/lib/engine/engine.mjs") : import("./engine-before-s7a.mjs"));
+export async function engineOf({ create = null, misses, policy = OPEN, surface = wire, seed = 1 } = {}) {
+	const createEngine = create ?? (await import("../../src/lib/engine/engine.mjs")).createEngine;
 	const snap = { views: classifier(), zones: indexOf([example()]) };
 	const clock = createClock();
 	const random = seeded(seed);
