@@ -72,6 +72,7 @@ export function peer({ hold = false, mark = null, autoDestroy = true, slowDestro
 			written.push(Buffer.from(chunk));
 			if (mark !== null) mark(chunk);
 			if (hold) held.push(callback);
+			else if (water !== null) process.nextTick(callback);
 			else callback();
 		},
 		final(callback) {
