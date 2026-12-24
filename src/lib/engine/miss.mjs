@@ -20,8 +20,6 @@
  * after `close()` or after a deadline.
  */
 
-import { suffixes } from "./names.mjs";
-
 const TYPE_CNAME = 5;
 const TYPE_SOA = 6;
 const TYPE_DNAME = 39;
@@ -76,7 +74,8 @@ function fold(name) {
 
 /**
  * Every strict ancestor of the names given, by whole labels: `a\.example.net.` has `net.` and not `example.net.`, and every name but the
- * root has the root. Collected once, so that a part with many DNAMEs is not compared with the whole chain for each of them.
+ * root has the root. Collected once, so that a part with many DNAMEs is not compared with the whole chain for each of them. The names are
+ * cut here and not by `names.mjs`, because this file imports nothing.
  * @param {Iterable<string>} names - folded
  * @returns {Set<string>}
  */
@@ -85,7 +84,10 @@ function ancestors(names) {
 	for (const name of names) {
 		if (name === ".") continue;
 		above.add(".");
-		for (const start of suffixes(name)) if (start > 0) above.add(name.slice(start));
+		for (let i = 0; i < name.length - 1; i++) {
+			if (name[i] === "\\") i++; // an escaped character ends no label; of a `\DDD` the two digits that follow aren't dots either
+			else if (name[i] === ".") above.add(name.slice(i + 1));
+		}
 	}
 	return above;
 }
