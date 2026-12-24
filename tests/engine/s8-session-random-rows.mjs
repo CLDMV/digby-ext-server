@@ -43,8 +43,9 @@ export function faulty(was, now) {
 	return { createSession: new Function(`${body}\nreturn createSession;`)() };
 }
 
-const FAULTS = {
+export const FAULTS = {
 	slot: ["function settled() {\n\t\tunanswered--;", "function settled() {"],
+	end: ["function onEnd() {\n\t\tended = true;", "function onEnd() {\n\t\tended = true;\n\t\tlist = [];\n\t\thead = 0;"],
 	reading: ["if (nextTimer !== null || !canStart()) break;", "if (nextTimer !== null || !canStart()) {\n\t\t\t\t\tconst more = stream.read();\n\t\t\t\t\tif (more !== null) ingest(more);\n\t\t\t\t\tbreak;\n\t\t\t\t}"]
 };
 
@@ -54,7 +55,7 @@ const ANSWER = { status: "failed", error: { code: 14 }, reason: "not-ready", cod
  * One world.
  * @returns {Promise<{ violations: string[], signature: string, queries: number, sessions: number }>}
  */
-async function world(seed, module) {
+export async function world(seed, module) {
 	const r = seeded(seed);
 	const int = (lo, hi) => lo + Math.floor(r() * (hi - lo + 1));
 	const chance = (p) => r() < p;
@@ -81,7 +82,8 @@ async function world(seed, module) {
 			const hold = chance(0.4);
 			// most sessions have a long idle time; some a short one, which the clock steps can pass
 			const idle = chance(0.25) ? 1000 : 120_000;
-			const total = int(3, 40);
+			// some sessions have more queries than one turn starts
+			const total = int(3, chance(0.25) ? 160 : 40);
 			const queries = Array.from({ length: total }, (_, id) => ({ id, slow: chance(0.5) }));
 			const bytes = Buffer.concat(queries.map((q) => Buffer.from(framed({ id: q.id, name: q.slow ? "slow.example.net." : "www.example.com." }))));
 			const chunks = [];
@@ -91,7 +93,7 @@ async function world(seed, module) {
 				at += size;
 			}
 			const far = peer({ hold });
-			const state = { n, pipeline, hold, idle, queries, chunks, next: 0, ended: false, destroyed: false, inflight: 0, refused: false, far };
+			const state = { n, pipeline, hold, idle, turnStarts: 0, queries, chunks, next: 0, ended: false, destroyed: false, inflight: 0, refused: false, far };
 			const settings = { current: readPolicy({ rrl: { rate: 0 }, tcp: { pipeline, idle } }) };
 			// the engine as this session sees it: every start is counted, and checked against the limits
 			const engine = {
@@ -99,6 +101,8 @@ async function world(seed, module) {
 					const receive = env.engine.open(args);
 					return (data, source, to) => {
 						state.inflight++;
+						// between two runs of this session's next-turn timer no more than 64 starts
+						if (++state.turnStarts > 64) violations.push(`session ${n}: ${state.turnStarts} starts in one turn, limit 64`);
 						if (state.inflight > pipeline) violations.push(`session ${n}: ${state.inflight} unanswered, limit ${pipeline}`);
 						if (state.refused) violations.push(`session ${n}: a query started after write() said false`);
 						const out = receive(data, source, to);
@@ -111,7 +115,16 @@ async function world(seed, module) {
 					};
 				}
 			};
-			state.session = createSession({ stream: far.stream, from: from(50 + n), to: TO, listener: "lan", engine, wire, policy: () => settings.current, timers: env.clock.timers, clock: env.clock });
+			// this session's timers: the next-turn timer (no delay) starts a new turn
+			const timers = {
+				set: (fn, delay) =>
+					env.clock.timers.set(() => {
+						if (delay === 0) state.turnStarts = 0;
+						fn();
+					}, delay),
+				clear: (id) => env.clock.timers.clear(id)
+			};
+			state.session = createSession({ stream: far.stream, from: from(50 + n), to: TO, listener: "lan", engine, wire, policy: () => settings.current, timers, clock: env.clock });
 			const read = far.stream.read.bind(far.stream);
 			far.stream.read = (...args) => {
 				// the stream itself calls read(0) to start its own reading; that takes nothing
@@ -204,7 +217,10 @@ async function world(seed, module) {
 				if (!s.queries.some((q) => q.id === id)) violations.push(`session ${s.n}: an answer for a query nobody asked: ${id}`);
 			}
 			asked += s.queries.length;
-			if (!s.destroyed && !s.far.state.destroyed) {
+			// a session that ended by itself is destroyed too (autoDestroy); only the idle limit may cut one off
+			const cut = s.far.state.destroyed && !s.far.state.ended;
+			if (cut && !s.destroyed && s.idle > 1000) violations.push(`session ${s.n}: cut off with an idle time of ${s.idle}`);
+			if (!s.destroyed && !cut) {
 				for (const q of s.queries) if (!seen.has(q.id)) violations.push(`session ${s.n}: query ${q.id} never answered`);
 				if (s.ended && !s.far.state.ended) violations.push(`session ${s.n}: ended by the client, not ended by the session`);
 				if (s.ended && s.session.size().stream) violations.push(`session ${s.n}: the stream is still kept`);
@@ -229,7 +245,7 @@ async function world(seed, module) {
 }
 
 /** Worlds made from consecutive seeds, with the module given. */
-async function many(count, first, module) {
+export async function many(count, first, module) {
 	const found = [];
 	const signatures = new Set();
 	let queries = 0;
@@ -247,7 +263,7 @@ async function many(count, first, module) {
 export const rows = [];
 const row = (title, run, expect, timeout = 600_000) => rows.push({ title, run, expect, timeout });
 
-row("8.R random: many sessions with random chunks, slow answers, drains and ends keep to the model, and two faults are found", async () => {
+row("8.R random: many sessions with random chunks, slow answers, drains and ends keep to the model, and three faults are found", async () => {
 	const worlds = 300;
 	// the generator doesn't repeat within the draws one run makes: no pair of neighbouring draws comes twice
 	const probe = seeded(0x8e);
@@ -263,12 +279,14 @@ row("8.R random: many sessions with random chunks, slow answers, drains and ends
 	const good = await many(worlds, 1000, real);
 	const slot = await many(60, 1000, faulty(...FAULTS.slot));
 	const reading = await many(60, 1000, faulty(...FAULTS.reading));
-	console.log(`8.R random: ${worlds} worlds, ${good.sessions} sessions, ${good.queries} queries, ${good.different} different worlds; faults found: slot never given back ${slot.found.length} of 60, read while the list is not empty ${reading.found.length} of 60`);
+	const end = await many(60, 1000, faulty(...FAULTS.end));
+	console.log(`8.R random: ${worlds} worlds, ${good.sessions} sessions, ${good.queries} queries, ${good.different} different worlds; faults found: slot never given back ${slot.found.length} of 60, read while the list is not empty ${reading.found.length} of 60, the client's end drops the list ${end.found.length} of 60`);
 	return {
 		generatorRepeats: pairs.size !== draws,
 		manyDifferent: good.different === worlds,
 		violations: good.found,
 		faultSlot: slot.found.length > 0,
-		faultReading: reading.found.length > 0
+		faultReading: reading.found.length > 0,
+		faultEnd: end.found.length > 0
 	};
-}, { generatorRepeats: false, manyDifferent: true, violations: [], faultSlot: true, faultReading: true });
+}, { generatorRepeats: false, manyDifferent: true, violations: [], faultSlot: true, faultReading: true, faultEnd: true });

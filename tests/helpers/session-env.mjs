@@ -55,7 +55,7 @@ export const joined = (chunks) => Buffer.concat(chunks.map((c) => Buffer.from(c)
  * (`write()` returns false) until `release()` lets the held writes finish, as a client that does not read does.
  * @param {{ hold?: boolean, mark?: Function }} [options]
  */
-export function peer({ hold = false, mark = null, autoDestroy = true, slowDestroy = false } = {}) {
+export function peer({ hold = false, mark = null, autoDestroy = true, slowDestroy = false, allowHalfOpen = true, water = null } = {}) {
 	const written = [];
 	const held = [];
 	const closing = [];
@@ -63,7 +63,9 @@ export function peer({ hold = false, mark = null, autoDestroy = true, slowDestro
 	const stream = new Duplex({
 		readableHighWaterMark: 1 << 16,
 		autoDestroy,
-		writableHighWaterMark: hold ? 1 : 1 << 20,
+		allowHalfOpen,
+		// `water` gives a stream whose every write answers false and whose 'drain' comes on the next tick, without holding any write
+		writableHighWaterMark: hold || water !== null ? (water ?? 1) : 1 << 20,
 		read() {},
 		write(chunk, encoding, callback) {
 			state.writes++;

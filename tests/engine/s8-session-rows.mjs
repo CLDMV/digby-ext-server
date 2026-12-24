@@ -20,7 +20,7 @@
  * `stream.Duplex` objects, the time is the fake clock's, and every wait is for an event.
  */
 
-import { bytesOf, edns } from "../helpers/engine-env.mjs";
+import { bytesOf, edns, makeEnv } from "../helpers/engine-env.mjs";
 import { readPolicy } from "../../src/lib/engine/policy.mjs";
 import { big, bigZones, fast, framed, held, joined, peer, sessionEnv, settle, slow, tick, until, withPrefix, wire } from "../helpers/session-env.mjs";
 
@@ -106,6 +106,8 @@ row("8.4 200 queries for large answers in one chunk, a client that never reads: 
 	for (let i = 0; i < 4000 && s.far.count() < 200; i++) {
 		s.far.release();
 		await tick();
+		// a drain no longer starts a turn: the next turn comes from its timer
+		s.clock.advance(0);
 	}
 	s.far.release();
 	const ids = new Set(s.far.ids());
@@ -307,6 +309,84 @@ row("P3 an error on a stream that does not destroy itself: the session lets go a
 	return { destroyed: s.far.state.destroyed, size: s.session.size(), timers: s.clock.pending() };
 }, { destroyed: true, size: { unanswered: 0, list: 0, timers: 0, stream: false }, timers: 0 });
 
+/** Let the events that come on the next tick of the loop run, without letting the loop itself turn. */
+const ticks = async (n = 4) => {
+	for (let i = 0; i < n; i++) await new Promise((resolve) => process.nextTick(resolve));
+};
+
+row("8.10 several chunks of 60 messages that come before the loop turns: 64 start, then the timer", async () => {
+	const s = await sessionEnv({ policy: OPEN });
+	for (let i = 0; i < 4; i++) {
+		s.far.send(many(60, fast));
+		await ticks();
+	}
+	const first = { queries: s.counters().queries.tcp, timers: s.clock.pending() };
+	let turns = 0;
+	while (s.counters().queries.tcp < 240 && turns++ < 20) {
+		s.clock.advance(0);
+		await settle(3);
+	}
+	return { first, queries: s.counters().queries.tcp, replies: s.far.count() };
+}, { first: { queries: 64, timers: 1 }, queries: 240, replies: 240 });
+
+row("8.10 the same with drains instead of inputs: a stream that says false at every write and drains on the next tick", async () => {
+	const s = await sessionEnv({ policy: OPEN, peer: { water: 1 } });
+	s.far.send(many(200, fast));
+	await ticks(20);
+	const first = { queries: s.counters().queries.tcp, timers: s.clock.pending() };
+	let turns = 0;
+	while (s.far.count() < 200 && turns++ < 50) {
+		s.clock.advance(0);
+		await ticks(20);
+		await settle(3);
+	}
+	return { first, queries: s.counters().queries.tcp, replies: s.far.count() };
+}, { first: { queries: 64, timers: 1 }, queries: 200, replies: 200 });
+
+row("8.10 a turn ends after 10 ms as well: an engine that takes 4 ms for each query gets 3 starts, then the timer, and a query long after is answered", async () => {
+	const env = await makeEnv({ policy: OPEN });
+	let starts = 0;
+	const engine = {
+		open: ({ send }) => (data) => {
+			starts++;
+			env.clock.advance(4);
+			send(wire.encode({ id: (data[0] << 8) | data[1], flags: { qr: true, opcode: 0 }, rcode: 0, questions: [] }), null, null);
+			return undefined;
+		}
+	};
+	const s = await sessionEnv({ policy: OPEN, env, fake: engine });
+	s.far.send(many(30, fast));
+	await settle();
+	const first = { starts, timers: s.clock.pending() };
+	let turns = 0;
+	// the stand-in moves the clock itself, so the loop gives the clock room for each timer
+	while (starts < 30 && turns++ < 40) {
+		s.clock.advance(100);
+		await settle(3);
+	}
+	const all = { starts, replies: s.far.count() };
+	env.clock.advance(5000);
+	s.far.send(many(1, (i) => fast(100 + i)));
+	let late = 0;
+	while (s.far.count() < 31 && late++ < 5) {
+		await settle(3);
+		s.clock.advance(100);
+	}
+	return { first, all, late: { replies: s.far.count(), maxWaits: late <= 2 } };
+}, { first: { starts: 3, timers: 1 }, all: { starts: 30, replies: 30 }, late: { replies: 31, maxWaits: true } });
+
+row("8.5 the client ends with a slow question open on a stream that is not half-open: the late answer arrives, then the stream ends", async () => {
+	const h = held();
+	const s = await sessionEnv({ policy: OPEN, misses: h.misses, peer: { allowHalfOpen: false } });
+	s.far.send(many(1, slow));
+	await until(() => h.calls.length === 1);
+	s.far.end();
+	await settle();
+	const before = { ended: s.far.state.ended, destroyed: s.far.state.destroyed };
+	await drain(h, s, () => s.far.state.ended);
+	return { before, replies: s.far.count(), dropped: s.counters().dropped.send, atEnd: s.far.state.atEnd };
+}, { before: { ended: false, destroyed: false }, replies: 1, dropped: 0, atEnd: 1 });
+
 row("P9 close() destroys the stream, drops the list and leaves nothing behind", async () => {
 	const h = held();
 	const s = await sessionEnv({ policy: OPEN, misses: h.misses });
@@ -457,22 +537,45 @@ for (const [title, act, peerOptions = {}] of ends) {
 	}, { failures: [], timers: 0, size: { unanswered: 0, list: 0, timers: 0, stream: false } });
 }
 
-row("P6 bad framing: length 0, a message shorter than a header, the largest message, a length cut between two chunks: each reaches the engine, the connection goes on", async () => {
+row("P6 bad framing: the largest message and a length cut between two chunks reach the engine, and the connection goes on", async () => {
 	const s = await sessionEnv({ policy: OPEN });
 	const largest = new Uint8Array(65_535);
-	s.far.send(joined([[0, 0], [0, 5, 1, 2, 3, 4, 5], framed({ id: 1 })]));
+	s.far.send(framed({ id: 1 }));
 	await until(() => s.far.count() === 1);
-	const afterShort = { queries: s.counters().queries.tcp, malformed: s.counters().dropped.malformed };
 	s.far.send(joined([[0xff, 0xff], largest.subarray(0, 100)]));
 	await settle();
 	s.far.send(largest.subarray(100));
-	await until(() => s.counters().queries.tcp === 4);
+	await until(() => s.counters().queries.tcp === 2);
 	s.far.send(framed({ id: 2 }).subarray(0, 1));
 	await settle();
 	s.far.send(framed({ id: 2 }).subarray(1));
 	await until(() => s.far.ids().includes(2));
-	return { afterShort, queries: s.counters().queries.tcp, answeredIds: s.far.ids().filter((id) => id === 1 || id === 2), destroyed: s.far.state.destroyed, size: s.session.size().list };
-}, { afterShort: { queries: 3, malformed: 2 }, queries: 5, answeredIds: [1, 2], destroyed: false, size: 0 });
+	return { queries: s.counters().queries.tcp, malformed: s.counters().dropped.malformed, answeredIds: s.far.ids().filter((id) => id === 1 || id === 2), destroyed: s.far.state.destroyed, size: s.session.size().list };
+}, { queries: 3, malformed: 0, answeredIds: [1, 2], destroyed: false, size: 0 });
+
+for (const [title, bytes] of [["length 0", [0, 0]], ["5 octets", [0, 5, 1, 2, 3, 4, 5]]]) {
+	row(`P6 bad framing: a message of ${title} is counted malformed once, and the stream is destroyed with the list empty`, async () => {
+		const h = held();
+		const s = await sessionEnv({ policy: { rrl: { rate: 0 }, tcp: { pipeline: 4 } }, misses: h.misses });
+		// two slow queries are started; the next chunk has three more, the short message and a query: only the short one reaches the engine
+		s.far.send(many(2, slow));
+		await until(() => h.calls.length === 2);
+		s.far.send(joined([many(3, slow), bytes, framed({ id: 9 })]));
+		await until(() => s.far.state.destroyed);
+		h.releaseAll();
+		await settle();
+		return { queries: s.counters().queries.tcp, malformed: s.counters().dropped.malformed, destroyed: s.far.state.destroyed, size: s.session.size(), ids: s.far.ids() };
+	}, { queries: 3, malformed: 1, destroyed: true, size: { unanswered: 0, list: 0, timers: 0, stream: false }, ids: [] });
+}
+
+row("P6 a 64 KB chunk of zero-length messages behind 70 queries: one malformed counted, the stream destroyed, nothing is left on the list", async () => {
+	const h = held();
+	const s = await sessionEnv({ policy: OPEN, misses: h.misses });
+	s.far.send(joined([many(70, slow), Buffer.alloc(65_520 - 8)]));
+	await until(() => s.far.state.destroyed);
+	await settle();
+	return { malformed: s.counters().dropped.malformed, queries: s.counters().queries.tcp, destroyed: s.far.state.destroyed, list: s.session.size().list };
+}, { malformed: 1, queries: 1, destroyed: true, list: 0 });
 
 row("P7 a receive that throws, or rejects, gives its slot back and the connection goes on", async () => {
 	const out = [];
