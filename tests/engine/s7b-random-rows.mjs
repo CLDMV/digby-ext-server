@@ -34,9 +34,9 @@
 
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { env, follow, settle, text, wire } from "../helpers/s7b-env.mjs";
+import { env, follow, hosted, settle, text, wire } from "../helpers/s7b-env.mjs";
 import { seeded } from "../helpers/reply-fixtures.mjs";
-import { alias, heldIndex, host, hosted, indexOf, part, recA, recCname, recSoa, routed } from "../helpers/s3-zones.mjs";
+import { alias, heldIndex, host, indexOf, part, recA, recCname, recSoa, routed } from "../helpers/s3-zones.mjs";
 
 export const rows = [];
 const row = (title, run, expect, timeout) => rows.push({ title, run, expect, timeout });

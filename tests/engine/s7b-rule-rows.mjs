@@ -20,8 +20,8 @@
 
 import { readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { LANC, down, edns, env, follow, lan, once, settle, short, soaOf } from "../helpers/s7b-env.mjs";
-import { T, alias, host, hosted, indexOf, part, recA, recCname, recSig, routed } from "../helpers/s3-zones.mjs";
+import { LANC, down, edns, env, follow, hosted, lan, once, settle, short, soaOf } from "../helpers/s7b-env.mjs";
+import { T, alias, host, indexOf, part, recA, recCname, recSig, routed } from "../helpers/s3-zones.mjs";
 
 export const rows = [];
 const row = (title, run, expect, timeout = 10_000) => rows.push({ title, run, expect, timeout });

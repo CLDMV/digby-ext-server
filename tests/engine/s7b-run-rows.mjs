@@ -19,8 +19,8 @@
  * 7.17 is about a switched-off zone, which waits for decision 1.
  */
 
-import { OUT_SAME, asks, edns, down, env, follow, lan, out, once, reject, settle, short, sides, soaOf, wire } from "../helpers/s7b-env.mjs";
-import { T, alias, cut, glue, host, hosted, indexOf, part, recA, recCname, routed, rr } from "../helpers/s3-zones.mjs";
+import { OUT_SAME, asks, down, edns, env, follow, hosted, lan, once, out, reject, settle, short, sides, soaOf, wire } from "../helpers/s7b-env.mjs";
+import { T, alias, cut, glue, host, indexOf, part, recA, recCname, routed, rr } from "../helpers/s3-zones.mjs";
 
 export const rows = [];
 const row = (title, run, expect, timeout = 10_000) => rows.push({ title, run, expect, timeout });

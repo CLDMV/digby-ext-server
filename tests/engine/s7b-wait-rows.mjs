@@ -19,8 +19,8 @@
  * 7.50 came with S7a, and row 7.56 has a file of its own. The switched-off zone of rows 7.52, 7.53 and 7.57 waits for decision 1.
  */
 
-import { LANC, OUT, OUT_SAME, asks, classifyBy, down, env, follow, lan, once, out, reject, settle, short, sides, wire } from "../helpers/s7b-env.mjs";
-import { T, alias, cut, ent, glue, heldIndex, host, hosted, indexOf, part, recA, recCname, recSig, routed, rr } from "../helpers/s3-zones.mjs";
+import { LANC, OUT, OUT_SAME, asks, classifyBy, down, env, follow, hosted, lan, once, out, reject, settle, short, sides, wire } from "../helpers/s7b-env.mjs";
+import { T, alias, cut, ent, glue, heldIndex, host, indexOf, part, recA, recCname, recSig, routed, rr } from "../helpers/s3-zones.mjs";
 
 export const rows = [];
 const row = (title, run, expect, timeout = 10_000) => rows.push({ title, run, expect, timeout });
@@ -260,8 +260,7 @@ const EDITS = () => {
 	const stripped = (nodes) => hosted("lan.example.com.", both, { stripped: { all: { nodes } } });
 	const { [NS1]: gone, ...rest } = withStripped.variants.all.nodes;
 	void gone;
-	// `lan.example.com.` is an empty non-terminal of the parent, as in a compiled zone: without it the name server isn't found
-	const parent = () => hosted("example.com.", { "lan.example.com.": ent(), [NS1]: host("10.0.10.53") });
+	const parent = () => hosted("example.com.", { [NS1]: host("10.0.10.53") });
 	return {
 		tagged: [[lanZone(both)], [lanZone(x, { variants: { lan: { nodes: { [NS1]: host("10.0.10.53") } } } })]],
 		madePrivate: [[stripped({ ...apexOnly, ...withStripped.variants.all.nodes })], [stripped(rest)]],

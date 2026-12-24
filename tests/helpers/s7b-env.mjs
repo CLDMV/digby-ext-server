@@ -23,10 +23,32 @@ import { createClock } from "./clock.mjs";
 import { wire } from "./codec.mjs";
 import { bytesOf, classifyBy, edns } from "./engine-env.mjs";
 import { seeded } from "./reply-fixtures.mjs";
-import { indexOf, part, recA, record } from "./s3-zones.mjs";
+import { ent, hosted as listed, indexOf, part, recA, record } from "./s3-zones.mjs";
 import { createTransport } from "./transport.mjs";
 
 export { bytesOf, classifyBy, edns, wire };
+
+/** The nodes, with an empty non-terminal for every name between one of them and the apex, as a compiled zone has them. */
+function filled(apex, nodes) {
+	const all = { ...nodes };
+	const below = apex === "." ? (name) => name !== "" : (name) => name.endsWith(`.${apex}`);
+	for (const name of Object.keys(nodes)) {
+		for (let above = name.slice(name.indexOf(".") + 1); below(above); above = above.slice(above.indexOf(".") + 1)) {
+			if (!Object.hasOwn(all, above)) all[above] = ent();
+		}
+	}
+	return all;
+}
+
+/**
+ * `hosted` of the zone fixtures, with those empty non-terminals in every variant and stripped copy. The rows of this slice build
+ * every hosted zone with it.
+ */
+export function hosted(name, nodes = {}, { variants = {}, stripped = null, ...more } = {}) {
+	const views = Object.entries(variants).map(([view, v]) => [view, { nodes: filled(name, { ...nodes, ...v.nodes }) }]);
+	const copies = typeof stripped === "object" && stripped !== null ? Object.fromEntries(Object.entries(stripped).map(([view, v]) => [view, { nodes: filled(name, v.nodes) }])) : stripped;
+	return listed(name, filled(name, nodes), { ...more, variants: Object.fromEntries(views), stripped: copies });
+}
 
 /** A client on the LAN, one outside it, and one outside it in the same view as the LAN client. */
 export const LANC = Object.freeze({ view: "lan", recursion: true, internal: false, isLan: true });

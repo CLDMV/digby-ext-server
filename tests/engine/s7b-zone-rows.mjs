@@ -19,8 +19,8 @@
  * the switched-off cases of 7.35, wait for decision 1.
  */
 
-import { OUT_SAME, asks, down, edns, env, follow, lan, once, out, reject, settle, short, sides, soaOf, values } from "../helpers/s7b-env.mjs";
-import { T, alias, cut, heldIndex, host, hosted, indexOf, part, recA, recCname, recNsec, recSig, record, routed } from "../helpers/s3-zones.mjs";
+import { OUT_SAME, asks, down, edns, env, follow, hosted, lan, once, out, reject, settle, short, sides, soaOf, values } from "../helpers/s7b-env.mjs";
+import { T, alias, cut, heldIndex, host, indexOf, part, recA, recCname, recNsec, recSig, record, routed } from "../helpers/s3-zones.mjs";
 
 export const rows = [];
 const row = (title, run, expect, timeout = 10_000) => rows.push({ title, run, expect, timeout });
