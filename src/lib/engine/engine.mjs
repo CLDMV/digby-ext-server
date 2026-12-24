@@ -30,6 +30,7 @@ import { createBodies } from "./bodies.mjs";
 import { cacheKey, createCache } from "./cache.mjs";
 import { setWire } from "./codec.mjs";
 import { createCookies } from "./cookie.mjs";
+import { extendedText } from "./extended.mjs";
 import { createLimiter } from "./limiter.mjs";
 import { fold } from "./names.mjs";
 import { readPolicy } from "./policy.mjs";
@@ -68,9 +69,30 @@ function textOf(octets) {
 	return groups.join(":");
 }
 const MAX_RESTARTS = 3;
+
+/**
+ * The octets of a query that a waiting query keeps: the header and the question, when the name of the question has no pointer in it
+ * and lies inside the octets; else the header alone, and the reply encodes the question from the decoded one. It is a copy in an array of its own (`slice` of a Buffer is a view), so
+ * the rest of the packet and the buffer it came in can go.
+ * @param {Uint8Array} data - at least 12 octets
+ * @returns {Uint8Array}
+ */
+function kept(data) {
+	let at = 12;
+	for (;;) {
+		// a name that runs past the octets is one the decoder refused, so no waiting query has one; this only keeps a misread name from looping
+		/* v8 ignore next */
+		if (at >= data.length) return new Uint8Array(data.subarray(0, 12));
+		const len = data[at];
+		if (len === 0) return new Uint8Array(data.subarray(0, Math.min(data.length, at + 5)));
+		if ((len & 0xc0) !== 0) return new Uint8Array(data.subarray(0, 12));
+		at += len + 1;
+	}
+}
+
 /** The types and classes no question can be about: TKEY, TSIG's neighbours MAILB and MAILA (row 13). */
 const NOT_IMPLEMENTED = new Set([249, 250, 253, 254]);
-const NOT_READY = Object.freeze({ code: 14, text: "Not Ready" });
+const NOT_READY = Object.freeze({ code: 14 });
 const ERROR_NAME = "";
 
 /** What the misses stand-in answers: S5's shape for a call that could not be made. */
@@ -231,6 +253,8 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 	 */
 	function tailFor(q, error, extended) {
 		if (q.edns === null) return null;
+		// the one place a code gets its text; a code the table does not know keeps the text it came with
+		if (error) error = { code: error.code, text: extendedText(error.code) ?? error.text ?? "" };
 		return reply.tail({
 			dnssec: q.dnssec,
 			cookie: q.cookieOut !== null,
@@ -390,6 +414,26 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 	}
 
 	/**
+	 * What a waiting query keeps (section 3): the transport, `from` and `to`, the header, the EDNS version, size and DO, the keepalive
+	 * and cookie, whether there was a TSIG record, the question and the deadline. `data` and the decoded message are dropped before the
+	 * first wait; the header and question octets stay as a copy.
+	 * @param {object} q
+	 */
+	function shrink(q) {
+		const { message, edns } = q;
+		if (message === null) return;
+		const last = message.additionals.length === 0 ? null : message.additionals[message.additionals.length - 1];
+		const first = message.questions[0];
+		q.data = kept(q.data);
+		q.edns = edns === null ? null : { version: edns.version, udpSize: edns.udpSize, dnssecOk: edns.dnssecOk, options: [] };
+		q.message = {
+			questions: first === undefined ? [] : [{ name: first.name, type: first.type, class: first.class }],
+			additionals: last !== null && last.type === TYPE_TSIG ? [{ type: TYPE_TSIG }] : [],
+			edns: q.edns
+		};
+	}
+
+	/**
 	 * A question that has to leave the zones. Without RD it is REFUSED here, and nothing is asked (section 5; the cache is S7's). With
 	 * RD it goes to the misses, and what comes back is answered like any other result.
 	 * @param {object} q
@@ -409,6 +453,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 		const { pending } = result;
 		const options = optionsOf(q);
 		const index = g.zones;
+		shrink(q);
 		return misses
 			.fetch({
 				key: cacheKey({ view: client.view, lan: client.isLan, route: pending.route?.id ?? null, dnssec: q.dnssec, unchecked: q.cdQuery, type: question.type, name: pending.question.name }),
@@ -591,7 +636,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 		const channel = { listener, transport, send };
 		return function receive(data, from, to) {
 			if (closed) return undefined;
-			const q = { channel, data, from, to, sent: false, addr: null, header: null, message: null, edns: null, dnssec: false, adQuery: false, cdQuery: false, keepalive: false, verdict: "none", cookieOut: null, deadline: null };
+			const q = { channel, data, from, to, sent: false, addr: null, client: null, header: null, message: null, edns: null, dnssec: false, adQuery: false, cdQuery: false, keepalive: false, verdict: "none", cookieOut: null, deadline: null };
 			try {
 				const out = handle(q);
 				if (out === undefined) return undefined;

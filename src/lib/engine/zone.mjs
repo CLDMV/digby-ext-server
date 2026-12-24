@@ -20,6 +20,7 @@
  * index they were made from, so what they say can't change under a query (clause 6 of the review of section 21).
  */
 
+import { extended } from "./extended.mjs";
 import { fold, suffixes } from "./names.mjs";
 import { TYPE_A, TYPE_AAAA, TYPE_CNAME, TYPE_DS, TYPE_NS, lookup, nodesFor, rrsetOf } from "./lookup.mjs";
 
@@ -163,7 +164,7 @@ export function parentZone(index, key, lan) {
  * @returns {{ rcode: number, error: { code: number, text: string } }}
  */
 export function disabledAnswer() {
-	return { rcode: 2, error: { code: 14, text: "Not Ready" } };
+	return { rcode: 2, error: extended(14) };
 }
 
 /**

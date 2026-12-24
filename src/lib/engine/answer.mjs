@@ -23,6 +23,7 @@
  * its own.
  */
 
+import { extended } from "./extended.mjs";
 import { fold } from "./names.mjs";
 import {
 	CLASS_IN,
@@ -154,7 +155,7 @@ function fail(result, rcode, error) {
 
 /** SERVFAIL with extended error 14, Not Ready: a failed or held zone, and what a disabled zone answers for now (decision 1). */
 function notReady(result) {
-	fail(result, SERVFAIL, { code: 14, text: "Not Ready" });
+	fail(result, SERVFAIL, extended(14));
 }
 
 /**
@@ -575,7 +576,7 @@ export function settle(index, client, result) {
 	result.ad = false;
 	result.authorities = result.authorities.filter((record) => record.type === TYPE_SOA);
 	result.limit = { kind: "nodata", name: result.limit.name };
-	if (result.error !== null && result.error.code === 19) result.error = { code: 3, text: "Stale Answer" };
+	if (result.error !== null && result.error.code === 19) result.error = extended(3);
 	return result;
 }
 
