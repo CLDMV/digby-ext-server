@@ -56,7 +56,7 @@ await self.server.snapshot.zones.release({ activation: "01JF…", number: 7 }); 
 ```
 
 - **`set`** validates the whole container and builds the index, and refuses with `BAD_SNAPSHOT` (field `snapshot`, the message naming the first problem) when a check fails. One bad zone refuses the whole push, and the previous index stays in use. A refused push ends no hold. A snapshot that passed once is not checked again: what was prepared for it is kept by the frozen snapshot object. Disabled zones are not served and are left out of the index's `zones` and `above`; their names are kept in `disabled`.
-- **`hold`** stops the server using a zone's old version for clients outside the LAN (`everyone: false`), or for every client (`everyone: true`), before a change that affects privacy is written. It puts a new index in place with the zone held and raises the index's `strict` number, so a query that was waiting for the resolver starts again. A hold that changes nothing only adds its number. A hold on a zone the server doesn't have marks nothing and is applied to the first index that has it. It still raises `strict`, unless a hold at least as strict is open on that name already: a query from before the zone left may be waiting with its old data. `number` is new for every attempt and never used again within an activation.
+- **`hold`** stops the server using a zone's old version for clients outside the LAN (`everyone: false`), or for every client (`everyone: true`), before a change that affects privacy is written. It puts a new index in place with the zone held and raises the index's `strict` number, so a query that was waiting for the resolver sees the hold when it runs again, and no query made after the hold joins a call from before it. A hold that changes nothing only adds its number. A hold on a zone the server doesn't have marks nothing and is applied to the first index that has it. It still raises `strict`, unless a hold at least as strict is open on that name already: a query from before the zone left may be waiting with its old data. `number` is new for every attempt and never used again within an activation.
 - **`release`** ends a hold after a rollback. A release for a number the server doesn't know is remembered (the last 1,000, with their activation), because the undo of an action can arrive before its hold.
 - **A hold ends** when an accepted push names its number in `settled`, or when a push of a newer activation is accepted. A hold is identified by its activation and number together.
 
@@ -75,13 +75,47 @@ Answers the resolver fetches are kept in `src/lib/engine/cache.mjs` and fetched 
 
 **What a kept answer may be used for.** While a call runs, the resolver may ask our zones about a name server (`address(host, from)`). The call notes each different answer it got (up to 64 different lines), and the entry it leaves keeps that list. A later query uses the entry only if its own zones say exactly the same for every line, which is checked once per zones index and remembered. If one line differs the entry does not exist for that query: it isn't served fresh, it isn't served stale, it is not read as a failure, and it gives no retry time. A call that asked more than 64 different lines hands its answer to the queries waiting for it and keeps nothing.
 
-**What can still go out after a hosted record is edited, and why.** Devices keep what they were given for the TTL of the record, and nothing here can take that back. A query that was already waiting on a call when the edit reached the server may still get the old version of a hosted record, for at most 4 s (the deadline of one query). Nothing learnt through the old data goes out once the edit has reached the server, which is 0.25 to 5 s after the save.
+**What an edit reaches.** An edit reaches every answer Digby sends for your own records from the moment the zone is updated on the server (0.25 to 5 s after the save), also for questions that were already waiting for an outside server. Devices keep what they were told before until its TTL ends, and nothing here can take that back. An answer from a server that public DNS named stays until its TTL ends too, when a zone of ours later comes to cover that server's name.
 
 **Calls.** A query joins a running call only if it runs under the same `strict` counter; otherwise it starts its own call, which takes the place. A call that lost its place (replaced, flushed, or one that asked too much) still answers its waiters, and stores nothing: no answer, no failure, no retry time. `miss.flush` is called before `cache.flush` with the same argument. Calls a client started count as open from start to end, in total and per client address (`pending.total`, `pending.client`, `pending.internal`); a new call over the limit is answered stale or SERVFAIL and counted in `pending.refused`. Lookups are limited to 20 together.
 
 **Waiting queries hold no copy.** A waiting query looks into the cache with its own zones and the policy of that moment when it needs a copy: at `stale.wait` and when its call fails or its deadline comes. At `stale.wait` with nothing usable it waits on to its deadline with a second timer. `stale.enabled` and `stale.window` apply to the copies already kept, in both directions, so an entry past its window is kept until it is evicted by size, because a longer window may bring it back.
 
 **Memory.** An entry counts 900 + 2 x the key + what its records hold (a record 160 plus its parts: a string 40 + 2 per character, a byte array 256 + its length or 384 + its length over 64 octets, a list 200 + 16 per item, any other object 40 + 16 per field), plus its body once made. One entry counts at most 2 MiB before its body; an answer over it is a fault and a failure, and is never encoded.
+
+## A question that waits for an outside server
+
+After every wait the question is worked out again from the top: the client is classified, and the walk through our zones starts from the name asked, with the views and zones of that moment. A waiting question keeps only answers from outside, each checked against the zones of now before it is used, and asks again only for what it has no answer for. It also keeps the client's address and the question, not the packet it came in.
+
+**The deadline.** A question waits at most `pending.deadline` (4 s) from its first call, however often the zones change. After that nothing more is asked, and it gets what there is, else SERVFAIL.
+
+**The one case that fails.** A name fails after 4 s only when every change gives a new value to exactly the name server, forward server or alias target that the question needs, faster than the outside answer arrives. Each answer then belongs to a question that no longer exists. Editing anything else, however often, fails nothing.
+
+**One edit can also cost the rest of the 4 s** when the old server is dead: a question waits out the call it started before it looks at the zones again, so it only then learns of the new server.
+
+**Outside answers are limited.** The answers one question holds may count 64 KiB together. A question that would need another call beyond that is SERVFAIL, and counted in `parts.large`, which appears in the counters with the first one.
+
+**Memory.** At the default `pending.total` of 2,000 the outside answers held by waiting questions come to at most 125 MiB, and at the highest value the policy allows (20,000) to 1.25 GiB.
+
+**Without a resolver** (`status().resolver` is false) every question that has to leave the zones and isn't cached is SERVFAIL with extended error 14, Not Ready.
+
+## When you change a zone
+
+**Deleting a zone, creating one, or making a private zone public again** can take a while to be seen: a device that was told a name doesn't exist may believe it for up to 3 hours.
+
+## Clients that validate DNSSEC themselves
+
+Most devices leave validation to Digby and need nothing. A client that validates itself (a validating forwarder such as Unbound, BIND or Knot behind Digby, or `systemd-resolved` with DNSSEC on) needs to be told to trust a zone that is hosted here, or that is a forward or stub zone for an unsigned zone, when the zone's public parent is signed. That goes for private names like `lan.example.com.` and just as much for a registered domain you host here as a private copy.
+
+- **Unbound:** `domain-insecure` for the zone.
+- **BIND:** a negative trust anchor (`validate-except`) and a `forward only` zone pointing at Digby. Without the second, BIND may use a public proof to answer that your zone doesn't exist.
+- **Knot Resolver:** a negative trust anchor and a `STUB` policy pointing at Digby, for the same reason.
+
+These work without any of that, as long as Digby's upstream passes the public proof on: `home.arpa.`, `service.arpa.` and the reverse zones of 10/8, 172.16/12, 192.168/16, 169.254/16, 100.64/10 and fd00::/8. The reverse zones of 0/8, 127/8, the documentation ranges, `::1` and fe80::/10 need it, because no proof is published. A stub or forward zone that is signed needs nothing either: Digby fetches its DS from the parent.
+
+**What can leave your network.** Digby answers for your own zones itself and asks nobody. There are two exceptions. The name of a stub or forward zone that is **signed** is sent to its public parent when a device checks its signature, also when the zone is private, for example `corp.example.com.` Names inside the zone aren't sent. And if you delegate part of a zone to another name server whose own name is in no zone in Digby, that server's name is looked up in public DNS. To keep it inside, host the zone it belongs to.
+
+**Checking by hand.** `dig DS` for a signed stub zone shows "no DS" unless you add `+dnssec`.
 
 ## The sectional layout
 

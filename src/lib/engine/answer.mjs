@@ -735,9 +735,8 @@ function visit(result, name, found, zone) {
  * Look at the zone of the pending name again before the resolver's part is used. The zone that is there now must not be disabled,
  * failed or held for this client. For the two DS questions that are asked of a route (the proof, and the second call above a stub or
  * forward zone) it must also still be the zone at that name, of the same kind: hosted for the proof, stub or forward for the second
- * call. Every other path checks only the first part and relies on the query's own generation: S7 starts the query over after a
- * stricter change (4.4), so a zone that turned hidden or changed kind is not seen here. `resume` always gets the generation the query
- * started with.
+ * call. Every other path checks only the first part: the engine gives `resume` the generation of the run that made `result` with
+ * `answer`, after every wait a new one (S7b), so a zone that turned hidden or changed kind has been seen by that walk already.
  * @param {object} ctx
  * @param {object} out - changed to the failure when the check fails
  * @param {object} pending

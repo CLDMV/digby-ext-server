@@ -20,8 +20,11 @@
  * answers a function `receive(data, from, to)`; `send` is called once for each reply, before `receive` returns when the answer needs
  * no call to a server (section 3.2).
  *
- * Misses are a stand-in in this slice: every question that has to leave the zones is answered SERVFAIL with extended error 14. The
- * stand-in has the shape of `miss.mjs` (section 8.2), so joining the real one changes only where `misses` comes from.
+ * A question that has to leave the zones goes to the cache and to `miss.mjs` (slice S7b). After every wait it runs again from the top,
+ * with the snapshots, the client and the walk through the zones of that moment. A waiting query keeps only answers from outside, and
+ * each is checked with `cache.check` and the zones of now before every use. So a reply is the one a new question would get at that
+ * moment if the cache held those answers, and it is never made from two versions of the zones. There is no `await` between the start of a
+ * run and the `send` or `fetch` that ends it.
  */
 
 import { parseAddress } from "./address.mjs";
@@ -30,8 +33,9 @@ import { createBodies } from "./bodies.mjs";
 import { cacheKey, createCache } from "./cache.mjs";
 import { setWire } from "./codec.mjs";
 import { createCookies } from "./cookie.mjs";
-import { extendedText } from "./extended.mjs";
+import { extended, extendedText } from "./extended.mjs";
 import { createLimiter } from "./limiter.mjs";
+import { createMiss } from "./miss.mjs";
 import { fold } from "./names.mjs";
 import { readPolicy } from "./policy.mjs";
 import { createReply } from "./reply.mjs";
@@ -41,6 +45,7 @@ import { address as zoneAddress, stops } from "./zone.mjs";
 const NOERROR = 0;
 const FORMERR = 1;
 const SERVFAIL = 2;
+const NXDOMAIN = 3;
 const NOTIMP = 4;
 const REFUSED = 5;
 const NOTAUTH = 9;
@@ -56,6 +61,12 @@ const OPTION_COOKIE = 10;
 const OPTION_KEEPALIVE = 11;
 const COOKIE_OCTETS = 24;
 const MAX_CLIENTS = 4096;
+/** The most the outside answers one query holds may count together (`entry.base`, section 3) before it asks for another. */
+const MAX_PARTS_SIZE = 65_536;
+/** The TTL of every record of a stale answer (section 8.3). */
+const STALE_TTL = 30;
+/** The timers of a running server. */
+const TIMERS = Object.freeze({ set: (fn, ms) => setTimeout(fn, ms), clear: (id) => clearTimeout(id) });
 
 /**
  * The text of a parsed address, so one address has one text: dotted decimal for 4 octets, eight lowercase hex groups for 16.
@@ -68,7 +79,6 @@ function textOf(octets) {
 	for (let i = 0; i < 16; i += 2) groups.push(((octets[i] << 8) | octets[i + 1]).toString(16));
 	return groups.join(":");
 }
-const MAX_RESTARTS = 3;
 
 /**
  * The octets of a query that a waiting query keeps: the header and the question, when the name of the question has no pointer in it
@@ -94,21 +104,89 @@ const NOT_IMPLEMENTED = new Set([249, 250, 253, 254]);
 const NOT_READY = Object.freeze({ code: 14 });
 const ERROR_NAME = "";
 
-/** What the misses stand-in answers: S5's shape for a call that could not be made. */
-const NOT_READY_ANSWER = Object.freeze({ status: "failed", error: Object.freeze({ code: 14 }), reason: "not-ready", code: null, message: null, cached: null });
+/**
+ * The zones index a part was last checked against, held only weakly, as the cache's own entries hold it: a waiting query keeps no old
+ * index alive. `cache.check` reads and writes `checked`.
+ */
+const PART = {
+	get checked() {
+		return this.ref === null ? null : (this.ref.deref() ?? null);
+	},
+	set checked(zones) {
+		if (zones === this.checked) return;
+		this.ref = zones !== null && typeof zones === "object" ? new WeakRef(zones) : null;
+	}
+};
 
 /**
- * The stand-in for `miss.mjs` until S7: every fetch fails with "not ready", and there is nothing to flush or close.
- * @returns {{ fetch: Function, flush: Function, configure: Function, size: Function, close: Function }}
+ * What a waiting query keeps of an outside answer (section 3): new lists of its records and plain values, never the entry or its
+ * `answer`. `next` and `asked` are what `cache.check` needs beside `checked`: without `next` an answer cut at a zone of ours would
+ * never be checked against the zones again.
+ * @param {object} entry - of the cache
+ * @param {boolean} stale
+ * @param {boolean} fetched - it came from a call, not from the cache
+ * @returns {object}
  */
-function standIn() {
-	return {
-		fetch: () => Promise.resolve(NOT_READY_ANSWER),
-		flush: () => ({ displaced: 0 }),
-		configure() {},
-		size: () => ({ calls: 0, open: 0, isolated: 0, lookups: 0, waiting: 0, addresses: 0, starters: 0 }),
-		close() {}
-	};
+function partOf(entry, stale, fetched) {
+	const { answer: said } = entry;
+	const part = Object.assign(Object.create(PART), {
+		rcode: said.rcode,
+		answers: [...said.answers],
+		authorities: [...said.authorities],
+		authenticated: said.authenticated === true,
+		next: said.next ?? null,
+		stored: entry.stored,
+		asked: entry.asked,
+		size: entry.base,
+		stale,
+		fetched,
+		used: false,
+		ref: null
+	});
+	part.checked = entry.checked;
+	return part;
+}
+
+/**
+ * A part as `resume` takes it, its records new objects with the TTLs of this moment: what is left, the age rounded up, so that a
+ * client never keeps a record past the end of the entry. A stale part has 30 in every record and no AD.
+ * @param {object} part
+ * @param {number} now - on the engine's clock
+ * @returns {{ rcode: number, answers: object[], authorities: object[], authenticated: boolean, next: string|null }}
+ */
+function aged(part, now) {
+	const age = Math.ceil((now - part.stored) / 1000);
+	const copy = (records) => records.map((record) => ({ ...record, ttl: part.stale ? STALE_TTL : Math.max(0, record.ttl - age) }));
+	return { rcode: part.rcode, answers: copy(part.answers), authorities: copy(part.authorities), authenticated: part.authenticated && !part.stale, next: part.next };
+}
+
+/**
+ * A result that can carry nothing: SERVFAIL or REFUSED with no records.
+ * @param {object} result
+ * @param {number} rcode
+ * @param {{ code: number, text?: string }|null} error
+ * @returns {object}
+ */
+function bare(result, rcode, error) {
+	return { ...result, rcode, aa: false, ad: false, answers: [], authorities: [], additionals: [], error, limit: { kind: "error", name: ERROR_NAME }, keep: null, pending: null, source: "none" };
+}
+
+/**
+ * Whether the parts of a query leave room for one more call. Only when they count too much are parts that this run didn't use let go,
+ * the oldest first.
+ * @param {Map<string, object>} parts
+ * @returns {boolean}
+ */
+function roomIn(parts) {
+	let sum = 0;
+	for (const part of parts.values()) sum += part.size;
+	for (const [key, part] of parts) {
+		if (sum <= MAX_PARTS_SIZE) break;
+		if (part.used) continue;
+		parts.delete(key);
+		sum -= part.size;
+	}
+	return sum <= MAX_PARTS_SIZE;
 }
 
 /**
@@ -125,13 +203,14 @@ function refuse(message, field) {
  * @param {object} args
  * @param {object} args.wire - the wire extension's surface
  * @param {() => { views: object|null, zones: object|null }} args.snapshots - the current pointers; either may be null
- * @param {Function|null} [args.resolve] - the resolver seam (section 3.3); not used until S7
+ * @param {Function|null} [args.resolve] - the resolver seam (section 3.3), or null while there is no resolver: then every question
+ *   that has to leave the zones and isn't cached is SERVFAIL with extended error 14
  * @param {object} [args.policy] - policy values, as `readPolicy` takes them
  * @param {{ now: () => number, wall: () => number }} args.clock
- * @param {{ set: Function, clear: Function }} [args.timers]
+ * @param {{ set: Function, clear: Function }} [args.timers] - those of the process when none are given
  * @param {(n: number) => Uint8Array} args.random
  * @param {object} [args.log]
- * @param {object} [args.misses] - replaces the stand-in, for tests
+ * @param {object} [args.misses] - replaces the misses, for tests
  * @param {(stats: object) => object} [args.bodies] - makes the store of bodies for a generation, for tests that watch it
  * @returns {{ open: Function, configure: Function, status: Function, cache: { flush: Function, dump: Function }, close: Function }}
  */
@@ -148,9 +227,13 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 	const limiter = createLimiter({ clock, policy: current });
 	const cookies = createCookies({ random, clock });
 	const cache = createCache({ clock, policy: current, reply, format: wire.record.format, stats });
-	const misses = injected ?? standIn();
-	void resolve;
-	void timers;
+	// the resolver's `from` is cut to the two fields `address` reads, before the misses note what it was asked (section 2)
+	const resolver =
+		resolve === null
+			? null
+			: (question, options) =>
+					resolve(question, { ...options, address: (host, from) => options.address(host, from === null || from === undefined ? null : { kind: from.kind, zone: from.zone }) });
+	const misses = injected ?? createMiss({ stats, clock, timers: timers ?? TIMERS, policy: current, cache, resolve: resolver });
 	void log;
 
 	let generation = null;
@@ -433,70 +516,139 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 	}
 
 	/**
-	 * A question that has to leave the zones. Without RD it is REFUSED here, and nothing is asked (section 5; the cache is S7's). With
-	 * RD it goes to the misses, and what comes back is answered like any other result.
+	 * The part a query has, or gets from the cache, for one question that leaves the zones (steps 10 and 11 of section 2), checked against
+	 * the zones of this run. A stale part gives way to a fresh entry.
+	 * @param {Map<string, object>} parts
+	 * @param {string} key - the cache key
+	 * @param {{ zones: object, address: Function, stop: Function }} query - this run's own
+	 * @returns {object|null}
+	 */
+	function partFor(parts, key, query) {
+		let part = parts.get(key) ?? null;
+		if (part !== null && !cache.check(part, query)) {
+			parts.delete(key);
+			part = null;
+		}
+		if (part !== null && !part.stale) return part;
+		const entry = cache.fresh(key, query);
+		if (entry === null) return part;
+		part = partOf(entry, false, false);
+		parts.set(key, part);
+		return part;
+	}
+
+	/**
+	 * Wait for a call, put what it brought into the query, and run the query again from the top. Nothing else happens here.
+	 * @param {object} q
+	 * @param {string} key
+	 * @param {number} strict - the counter of the zones the call was made under
+	 * @param {Promise<object>} call - what `miss.fetch` returned
+	 * @returns {Promise<void>}
+	 */
+	function wait(q, key, strict, call) {
+		return call.then((out) => {
+			if (closed) return undefined;
+			if (out?.status === "ok" || out?.status === "stale") q.parts.set(key, partOf(out.entry, out.status === "stale", true));
+			else q.failure = { key, strict, zones: out?.zones ?? null, error: out?.error ?? null };
+			return route(q, now());
+		});
+	}
+
+	/**
+	 * A question that has to leave the zones (steps 9 to 14 of section 2): from the parts the query holds and the cache, as far as they
+	 * go, and then either a reply or one call. Every value used here comes from the one generation of this run.
 	 * @param {object} q
 	 * @param {object} g
 	 * @param {object} client
-	 * @param {string} key
+	 * @param {string} key - of the store of bodies
 	 * @param {object} question
-	 * @param {object} result - with `pending`
+	 * @param {object} first - what `answer` made, with `pending`
 	 * @returns {Promise<void>|undefined}
 	 */
-	function leave(q, g, client, key, question, result, attempt) {
-		if (q.header.rd !== true) {
-			const refused = { ...result, rcode: REFUSED, ad: false, error: null, limit: { kind: "error", name: ERROR_NAME }, keep: null, pending: null };
-			finish(q, g, client, key, question, null, refused, false);
-			return undefined;
-		}
-		const { pending } = result;
-		const options = optionsOf(q);
+	function leave(q, g, client, key, question, first) {
 		const index = g.zones;
-		shrink(q);
-		return misses
-			.fetch({
-				key: cacheKey({ view: client.view, lan: client.isLan, route: pending.route?.id ?? null, dnssec: q.dnssec, unchecked: q.cdQuery, type: question.type, name: pending.question.name }),
-				question: pending.question,
-				route: pending.route,
-				client: { view: client.view, isLan: client.isLan, internal: client.internal === true, address: textOf(q.addr) },
-				strict: index.strict,
-				zones: index,
-				dnssec: options.dnssec,
-				deadline: q.deadline ?? (q.deadline = clock.now() + current.pending.deadline),
-				stop: (name) => stops(index, name, { lan: client.isLan, route: pending.route, type: question.type, stats }),
-				address: (host, from) => zoneAddress(index, client, host, from, stats),
-				isolated: false
-			})
-			.then((out) => {
-				// a privacy change came in while this waited: the query starts again under the zones of now (section 4.4)
-				const later = now();
-				if (later !== g && (later.zones === null || later.views === null || later.zones.strict !== index.strict)) return route(q, later, attempt + 1);
-				let made;
-				if (out?.status === "failed") {
-					if (pending.proof || pending.reply) made = resume(g, client, result, null, options);
-					else made = { ...result, rcode: SERVFAIL, aa: false, ad: false, answers: [], authorities: [], additionals: [], error: out.error ? { code: out.error.code, text: out.error.text ?? "" } : null, limit: { kind: "error", name: ERROR_NAME }, keep: null, pending: null, source: "none" };
-				} else {
-					// S7 handles "ok", "stale" and "busy"; until then they are a fault in the stand-in
-					stats.fault++;
-					made = { ...result, rcode: SERVFAIL, aa: false, ad: false, answers: [], authorities: [], additionals: [], error: null, limit: { kind: "error", name: ERROR_NAME }, keep: null, pending: null, source: "none" };
+		const options = optionsOf(q);
+		const parts = (q.parts ??= new Map());
+		for (const part of parts.values()) part.used = false;
+		const address = (host, from) => zoneAddress(index, client, host, from, stats);
+		let result = first;
+		let last = null;
+		let stale = false;
+		let fetched = false;
+		while (result.pending !== null) {
+			const { pending } = result;
+			const name = cacheKey({ view: client.view, lan: client.isLan, route: pending.route?.id ?? null, dnssec: q.dnssec, unchecked: q.cdQuery, type: question.type, name: pending.question.name });
+			const stop = (target) => stops(index, target, { lan: client.isLan, route: pending.route, type: question.type, stats });
+			const part = partFor(parts, name, { zones: index, address, stop });
+			if (part !== null) {
+				part.used = true;
+				last = part;
+				stale ||= part.stale;
+				fetched ||= part.fetched;
+				result = resume(g, client, result, aged(part, clock.now()), options);
+				continue;
+			}
+			// without RD nothing is asked: a DS question that was to be asked again is answered with what the first reply said
+			if (q.header.rd !== true) {
+				result = pending.reply ? resume(g, client, result, null, options) : bare(result, REFUSED, null);
+				continue;
+			}
+			// the call just made has failed: for this very question under these zones, or for any once the time is up
+			const failure = q.failure;
+			const sameZones = failure !== null && failure.key === name && failure.strict === index.strict && (failure.zones === null || failure.zones === index);
+			if (failure !== null && (sameZones || clock.now() >= q.deadline)) {
+				if (pending.proof || pending.reply) {
+					result = resume(g, client, result, null, options);
+					continue;
 				}
-				if (made.pending) {
-					stats.fault++;
-					made = { ...made, rcode: SERVFAIL, aa: false, ad: false, answers: [], authorities: [], additionals: [], error: null, limit: { kind: "error", name: ERROR_NAME }, keep: null, pending: null, source: "none" };
-				}
-				finish(q, g, client, key, question, null, made, false);
-				return undefined;
-			});
+				result = bare(result, SERVFAIL, failure.error ? { code: failure.error.code, text: failure.error.text ?? "" } : null);
+				break;
+			}
+			if (!roomIn(parts)) {
+				// not `fault`, which is a mistake of ours; the counter appears with the first such answer
+				(stats.parts ??= { large: 0 }).large++;
+				result = bare(result, SERVFAIL, null);
+				break;
+			}
+			q.failure = null;
+			q.waited = true;
+			shrink(q);
+			return wait(
+				q,
+				name,
+				index.strict,
+				misses.fetch({
+					key: name,
+					question: pending.question,
+					route: pending.route,
+					client: { view: client.view, isLan: client.isLan, internal: client.internal === true, address: textOf(q.addr) },
+					strict: index.strict,
+					zones: index,
+					dnssec: options.dnssec,
+					deadline: q.deadline ?? (q.deadline = clock.now() + current.pending.deadline),
+					stop,
+					address,
+					isolated: false
+				})
+			);
+		}
+		// the extended error and the source, once, when the reply is known (section 5)
+		if (result.rcode !== SERVFAIL && result.rcode !== REFUSED) {
+			if (stale) result.error = extended(last.stale && last.rcode === NXDOMAIN && result.rcode === NXDOMAIN && result.source === "resolver" ? 19 : 3);
+			if (result.source === "resolver") result.source = stale ? "stale" : fetched ? "resolver" : "cache";
+		}
+		finish(q, g, client, key, question, null, result, false);
+		return undefined;
 	}
 
 	/**
 	 * Rows 4 to 14 of section 7.1, under one generation.
+	 * This is one run: the first, and every one after a wait.
 	 * @param {object} q
 	 * @param {object} g
-	 * @param {number} attempt - how many times the query has started again
 	 * @returns {Promise<void>|undefined}
 	 */
-	function route(q, g, attempt) {
+	function route(q, g) {
 		const { message, edns } = q;
 		q.client = null;
 		if (g.views === null) return servfail(q, null, NOT_READY);
@@ -508,7 +660,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 			return servfail(q, null, g.zones === null ? NOT_READY : null);
 		}
 		q.client = client;
-		if (g.zones === null || attempt > MAX_RESTARTS) return servfail(q, client, NOT_READY);
+		if (g.zones === null) return servfail(q, client, NOT_READY);
 		if (edns !== null && edns.version > 0) return sendError(q, BADVERS, { client });
 		const last = message.additionals.length === 0 ? null : message.additionals[message.additionals.length - 1];
 		if (last !== null && last.type === TYPE_TSIG) return sendError(q, NOTAUTH, { client });
@@ -537,10 +689,11 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 		const question = { name: fold(first.name), type: first.type, class: first.class };
 		const rd = q.header.rd;
 		const key = `${client.view}|${client.isLan ? 1 : 0}|${client.recursion === true && rd ? 1 : 0}|${q.dnssec ? 1 : 0}|${first.type}|${question.name}`;
-		const stored = first.type === TYPE_ANY ? null : g.bodies.get(key);
+		// the store is looked in on the first run only, so that a query is counted there once
+		const stored = first.type === TYPE_ANY || q.waited ? null : g.bodies.get(key);
 		if (stored !== null) return finish(q, g, client, key, question, stored, null, false);
 		const result = answer(g, client, question, optionsOf(q));
-		if (result.pending !== null) return leave(q, g, client, key, question, result, attempt);
+		if (result.pending !== null) return leave(q, g, client, key, question, result);
 		return finish(q, g, client, key, question, null, result, true);
 	}
 
@@ -596,7 +749,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 			}
 		}
 		if (current.cookie.enabled) stats.cookie[q.verdict]++;
-		return route(q, now(), 0);
+		return route(q, now());
 	}
 
 	/** A query that threw: SERVFAIL with the header only, and a count. If that fails too, nothing is sent. */
@@ -635,7 +788,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 		const channel = { listener, transport, send };
 		return function receive(data, from, to) {
 			if (closed) return undefined;
-			const q = { channel, data, from, to, sent: false, addr: null, client: null, header: null, message: null, edns: null, dnssec: false, adQuery: false, cdQuery: false, keepalive: false, verdict: "none", cookieOut: null, deadline: null };
+			const q = { channel, data, from, to, sent: false, addr: null, client: null, header: null, message: null, edns: null, dnssec: false, adQuery: false, cdQuery: false, keepalive: false, verdict: "none", cookieOut: null, deadline: null, waited: false, parts: null, failure: null };
 			try {
 				const out = handle(q);
 				if (out === undefined) return undefined;
@@ -686,7 +839,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 					views: views === null ? null : { version: views.version ?? null },
 					zones: zones === null ? null : { version: zones.version, count: zones.count.zones, disabled: zones.count.disabled, failed: namesOf(zones, "failed"), held: namesOf(zones, "held"), older: zones.older }
 				},
-				resolver: false,
+				resolver: resolve !== null,
 				cache: { ...cache.size(), limit: current.cache.size },
 				bodies,
 				pending: { total: open.waiting, limit: current.pending.total },
