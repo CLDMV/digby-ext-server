@@ -71,7 +71,8 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 	// messages started since the next-turn timer last ran; nothing else resets it, since several inputs or drains can come in one turn of the event loop
 	let turn = 0;
 	let turnStarted = 0;
-	// when the last start ended: a connection that was quiet for SPAN begins a new turn, so a query long after the last one does not wait for the timer
+	// when the last start ended (after `receive` returned, so a slow answer's own time is not a quiet gap): a connection that was quiet
+	// for SPAN begins a new turn, so a query long after the last one does not wait for the timer. Time spent in framing counts as quiet too.
 	let lastStart = 0;
 	let again = false;
 	let nextTimer = null;
@@ -149,7 +150,7 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 		}
 		for (const frame of frames) {
 			if (frame.length < HEADER) {
-				// the engine counts it as malformed; the rest of the stream can't be trusted
+				// the engine counts it as malformed; the rest of the stream can't be trusted. This one start ignores the pipeline and the turn: the stream is destroyed right after
 				start(frame);
 				return false;
 			}
