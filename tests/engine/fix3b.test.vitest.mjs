@@ -133,6 +133,30 @@ describe("S5 fix3b F2: in an ordinary part a DNAME and an RRSIG belong to the ch
 		expect(result.status).toBe("failed");
 		expect(env.stats.fault).toBe(1);
 	});
+
+	it("fix3b.2.4 a long chain beside many DNAMEs: the chain's names are taken apart once, not once for each DNAME", async () => {
+		// only the last name of the chain is below the DNAMEs' owners, so a check that walks the chain walks all of it
+		const links = 200;
+		const at = (i) => (i === 0 ? NAME : i === links ? "end.example.org." : `n${i}.example.com.`);
+		const chain = Array.from({ length: links }, (_, i) => cname(at(i), at(i + 1)));
+		const answer = part([...chain, ...Array.from({ length: 500 }, () => dname("example.org.")), a(at(links), "10.0.10.7")]);
+		const env = make();
+		const { slice } = String.prototype;
+		let cuts = 0;
+		String.prototype.slice = function (...args) {
+			cuts++;
+			return Reflect.apply(slice, this, args);
+		};
+		let result;
+		try {
+			result = await fill(env, answer, { ...outside, dnssec });
+		} finally {
+			String.prototype.slice = slice;
+		}
+		expect(result.status).toBe("ok");
+		expect(env.stats.fault).toBe(0);
+		expect(cuts).toBeLessThan(20000); // about 200,000 when every DNAME is compared with every name of the chain
+	});
 });
 
 describe("S5 fix3b F4: the hosted zone through miss and resume", () => {

@@ -75,15 +75,19 @@ function fold(name) {
 }
 
 /**
- * Whether `name` is a strict descendant of `top`, by whole labels: `a\.example.net.` is not below `example.net.`, and every name but the
- * root is below the root. Both are folded.
- * @param {string} name
- * @param {string} top
- * @returns {boolean}
+ * Every strict ancestor of the names given, by whole labels: `a\.example.net.` has `net.` and not `example.net.`, and every name but the
+ * root has the root. Collected once, so that a part with many DNAMEs is not compared with the whole chain for each of them.
+ * @param {Iterable<string>} names - folded
+ * @returns {Set<string>}
  */
-function isBelow(name, top) {
-	if (top === ".") return name !== ".";
-	return suffixes(name).some((start) => start > 0 && name.slice(start) === top);
+function ancestors(names) {
+	const above = new Set();
+	for (const name of names) {
+		if (name === ".") continue;
+		above.add(".");
+		for (const start of suffixes(name)) if (start > 0) above.add(name.slice(start));
+	}
+	return above;
 }
 
 /**
@@ -98,10 +102,11 @@ function isBelow(name, top) {
  */
 function signed(answers, chain, end, type) {
 	const above = new Set();
+	const over = answers.some((record) => record.type === TYPE_DNAME) ? ancestors(chain) : above;
 	for (const record of answers) {
 		if (record.type !== TYPE_DNAME) continue;
 		const owner = fold(record.name);
-		if ((type === TYPE_DNAME && owner === end) || [...chain].some((name) => isBelow(name, owner))) above.add(owner);
+		if ((type === TYPE_DNAME && owner === end) || over.has(owner)) above.add(owner);
 		else return false;
 	}
 	return answers.every((record) => record.type !== TYPE_RRSIG || chain.has(fold(record.name)) || above.has(fold(record.name)));
@@ -177,13 +182,14 @@ function wellFormed(answer, question) {
 	// still nothing is followed, but the DNAME a made-up CNAME came from, and its RRSIG, are sent beside it (RFC 6672 section 3.2): a
 	// DNAME at a strict ancestor of the name asked, and an RRSIG over type DNAME at such an owner, with the CNAME at the name itself
 	const own = fold(question.name);
+	const over = ancestors([own]);
 	const above = new Set();
 	let alias = false;
 	for (const record of answers) {
 		if (typeof record.name !== "string") return false;
 		const owner = fold(record.name);
 		if (owner === own) alias ||= record.type === TYPE_CNAME;
-		else if (record.type === TYPE_DNAME && isBelow(own, owner)) above.add(owner);
+		else if (record.type === TYPE_DNAME && over.has(owner)) above.add(owner);
 	}
 	if (above.size > 0 && !alias) return false;
 	return answers.every((record) => {
