@@ -91,7 +91,7 @@ After every wait the question is worked out again from the top: the client is cl
 
 **The one case that fails.** A name fails after 4 s only when every change gives a new value to exactly the name server, forward server or alias target that the question needs, faster than the outside answer arrives. Each answer then belongs to a question that no longer exists. Editing anything else, however often, fails nothing.
 
-**One edit can also cost the rest of the 4 s** when the old server is dead: a question waits out the call it started before it looks at the zones again, so it only then learns of the new server. So can a question asked after an edit that holds nothing back and leaves the route as it was: it joins that call, waits as that rule says, and may share its end, the time-out included.
+**One edit can also cost the rest of the 4 s** when the old server is dead: a question with no expired answer to fall back on waits out the call it started before it looks at the zones again, so it only then learns of the new server. So can a question asked after an edit that holds nothing back and leaves the route as it was: it joins that call, waits as that rule says, and may share its end, the time-out included.
 
 **Outside answers are limited.** The answers one question holds may count 64 KiB together. A question that would need another call beyond that is SERVFAIL, and counted in `parts.large`, which appears in the counters with the first one.
 
