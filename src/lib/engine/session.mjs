@@ -20,10 +20,18 @@
  * so a connection holds one chunk of input and at most `tcp.pipeline` queries in flight. Replies are written as they finish,
  * each in one write with its 2-octet length. No socket, no `node:` import: the stream, the wire surface, the timers and the
  * clock are given.
+ *
+ * Short messages: the first message under 12 octets (no DNS message is that short) goes to the engine, which counts it as malformed,
+ * and then the stream is destroyed; queries still on the list go with it. What follows such a message can't be trusted, and a list of
+ * empty messages would cost about 100 times their size.
  */
 
 /** Messages started in one turn, answers included; the rest wait for `timers.set(next, 0)`. */
 const TURN = 64;
+/** The most milliseconds one turn may start messages for: 64 costly answers must not hold the thread. */
+const SPAN = 10;
+/** A DNS header. Nothing shorter is a message, so a stream that sends one is not speaking DNS. */
+const HEADER = 12;
 /** Used only when the policy has no `tcp` setting. */
 const PIPELINE = 64;
 const IDLE = 10_000;
@@ -60,8 +68,9 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 	let dead = false;
 	let finished = false;
 	let pumping = false;
-	// messages started since the last turn began: the events that begin a turn (input, drain, the next-turn timer) reset it, an answer does not
+	// messages started since the next-turn timer last ran; nothing else resets it, since several inputs or drains can come in one turn of the event loop
 	let turn = 0;
+	let turnStarted = 0;
 	let again = false;
 	let nextTimer = null;
 	// the partial message: octets received that no framed message has used yet
@@ -136,7 +145,15 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 			list = [];
 			head = 0;
 		}
-		for (const frame of frames) list.push(frame);
+		for (const frame of frames) {
+			if (frame.length < HEADER) {
+				// the engine counts it as malformed; the rest of the stream can't be trusted
+				start(frame);
+				return false;
+			}
+			list.push(frame);
+		}
+		return true;
 	}
 
 	function start(message) {
@@ -156,18 +173,16 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 
 	function settled() {
 		unanswered--;
-		if (!dead) pump(false);
+		if (!dead) pump();
 	}
 
-	/** @param {boolean} begins - the call comes from an event that begins a turn, not from an answer */
-	function pump(begins) {
+	function pump() {
 		if (dead) return;
 		// a stream that was destroyed starts nothing, whether or not its 'close' has come yet
 		if (stream.destroyed) {
 			teardown();
 			return;
 		}
-		if (begins) turn = 0;
 		if (pumping) {
 			again = true;
 			return;
@@ -191,10 +206,12 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 		while (!dead) {
 			if (listLength() > 0) {
 				if (nextTimer !== null || !canStart()) break;
-				if (turn >= TURN) {
+				if (turn === 0) turnStarted = now();
+				if (turn >= TURN || (turn > 0 && now() - turnStarted >= SPAN)) {
 					nextTimer = timers.set(() => {
 						nextTimer = null;
-						pump(true);
+						turn = 0;
+						pump();
 					}, 0);
 					break;
 				}
@@ -216,23 +233,23 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 				chunk = null;
 			}
 			if (chunk === null) break;
-			ingest(chunk);
+			if (!ingest(chunk)) expire();
 		}
 	}
 
 	function onReadable() {
-		pump(true);
+		pump();
 	}
 
 	function onEnd() {
 		ended = true;
 		partial = false;
-		pump(true);
+		pump();
 	}
 
 	function onDrain() {
 		blocked = false;
-		pump(true);
+		pump();
 	}
 
 	function onClose() {
@@ -283,12 +300,14 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 		}
 	}
 
+	// the client may end its side first: its answers still go out (a socket that is not half-open would drop them)
+	stream.allowHalfOpen = true;
 	stream.on("readable", onReadable);
 	stream.on("end", onEnd);
 	stream.on("drain", onDrain);
 	stream.on("close", onClose);
 	stream.on("error", onError);
-	pump(true);
+	pump();
 
 	return {
 		close() {
