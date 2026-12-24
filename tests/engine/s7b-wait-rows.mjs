@@ -20,7 +20,7 @@
  */
 
 import { LANC, OUT, asks, classifyBy, down, env, follow, lan, once, out, reject, settle, short, sides } from "../helpers/s7b-env.mjs";
-import { T, alias, cut, glue, heldIndex, host, hosted, indexOf, part, recA, recCname, recSig, routed, rr } from "../helpers/s3-zones.mjs";
+import { T, alias, cut, ent, glue, heldIndex, host, hosted, indexOf, part, recA, recCname, recSig, routed, rr } from "../helpers/s3-zones.mjs";
 
 export const rows = [];
 const row = (title, run, expect, timeout = 10_000) => rows.push({ title, run, expect, timeout });
@@ -389,7 +389,7 @@ row(
 			leftLan: await change({ from: [Z({ "www.example.com.": W }, { hidden: true })], viewsTo: classifyBy({}, view("guest", { isLan: false, recursion: false }), 2) }),
 			viewsGone: await change({ from, viewsTo: null }),
 			cutWent: await change({ name: "h.sub.example.com.", from: cutAt("10.0.10.53"), to: [Z({})] }),
-			wildcardHidden: await change({ from: [Z({ "*.example.com.": W })], to: [Z({ "*.example.com.": W, "x.www.example.com.": host("10.0.10.7") })] }),
+			wildcardHidden: await change({ from: [Z({ "*.example.com.": W })], to: [Z({ "*.example.com.": W, "www.example.com.": ent(), "x.www.example.com.": host("10.0.10.7") })] }),
 			viewDropped: await change({ name: CORP, from: [routed("corp.example.com.", "stub")], to: [routed("corp.example.com.", "stub", { views: ["lan"], fingerprint: "b".repeat(64) })], source: out() }),
 			nameAdded: await change({ name: APP, from: [Z({})], to: [Z({ "x.example.com.": host("10.0.10.7") })], answers: () => part({ answers: [recCname(APP, "x.example.com.")], next: "x.example.com." }) })
 		};
