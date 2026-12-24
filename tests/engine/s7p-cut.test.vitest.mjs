@@ -115,9 +115,9 @@ describe("S7p an answer cut at a zone of ours (MEDIUM 2)", () => {
 		const second = {};
 		const yes = stopper(true);
 		expect(env.cache.lookup(KEY, { zones: second, stop: yes, touch: false })).toMatchObject({ state: "fresh" });
-		expect(entry.checked.deref()).toBe(first);
+		expect(entry.checked).toBe(first);
 		expect(env.cache.lookup(KEY, { zones: second, stop: yes })).toMatchObject({ state: "fresh" });
-		expect(entry.checked.deref()).toBe(second);
+		expect(entry.checked).toBe(second);
 		expect(yes.names).toHaveLength(2);
 		expect(env.cache.check(entry, { zones: second, stop: yes })).toBe(true);
 		expect(yes.names).toHaveLength(2);

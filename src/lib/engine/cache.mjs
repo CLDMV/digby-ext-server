@@ -18,12 +18,13 @@
  * lifetimes of 8.1, stale copies for 8.3, the size of 21.4, and the encoded body made on first use. Time comes only from
  * the injected clock. The order of use is a ring through the entries, so a hit relinks two entries and leaves the Map alone.
  *
- * An entry may remember what `address` told its call (`asked`, with a `WeakRef` to the zones index it was last checked against, `checked`).
+ * An entry may remember what `address` told its call (`asked`, with the zones index it was last checked against, `checked`).
  * It is used only for a query whose own zones still say exactly the same: otherwise it does not exist for that query.
  * `asked` is null for a call that asked nothing, and an empty list for one that asked too much to note: that answer holds
  * only under the very zones index its call began with. An answer cut at a zone of ours (`next`) holds only while the query's
- * `stop` still says that name is ours, or under the very index it was checked against. `checked` is a `WeakRef`: nothing in
- * the cache keeps a zones index alive.
+ * `stop` still says that name is ours, or under the very index it was checked against. `checked` reads as that index (null when
+ * there is none or it is gone), but the entry holds it only through a `WeakRef` in `ref`: `checked` is an accessor on the entries'
+ * prototype, so a spread or a clone of an entry does not copy the index, and nothing in the cache keeps a zones index alive.
  */
 
 import { fold, suffixes } from "./names.mjs";
@@ -65,6 +66,20 @@ export function cacheKey({ view, lan, route, dnssec, unchecked, type, name }) {
 }
 
 const NO_CONTEXT = Object.freeze({});
+
+/**
+ * What every entry shares: `checked` gives back the zones index the entry was last checked against (null when there is none or it is
+ * gone), and setting it makes a new `WeakRef` only when the index really changed.
+ */
+const ENTRY = {
+	get checked() {
+		return this.ref === null ? null : (this.ref.deref() ?? null);
+	},
+	set checked(zones) {
+		if (zones === this.checked) return;
+		this.ref = weak(zones);
+	}
+};
 
 /**
  * A weak reference to a zones index, or null when there is none. Nothing the cache keeps may hold an index alive.
@@ -289,7 +304,7 @@ export function createCache({ clock, policy, reply, format, stats }) {
 	 */
 	function holds(entry, context, write) {
 		const { zones, address, stop } = context;
-		if (zones !== undefined && entry.checked?.deref() === zones) return true;
+		if (zones !== undefined && entry.checked === zones) return true;
 		const next = (entry.answer ?? entry).next ?? null;
 		const cut = next !== null && typeof stop === "function";
 		if (cut) {
@@ -315,7 +330,7 @@ export function createCache({ clock, policy, reply, format, stats }) {
 				if (said !== line.said) return false;
 			}
 		} else if (!cut) return true;
-		if (write && zones !== undefined) entry.checked = weak(zones);
+		if (write && zones !== undefined) entry.checked = zones;
 		return true;
 	}
 
@@ -415,7 +430,7 @@ export function createCache({ clock, policy, reply, format, stats }) {
 	function makeEntry(key, info, answer, now, ttl, failure, extra) {
 		const asked = extra?.asked ?? null;
 		const base = weigh(key, answer, asked);
-		const entry = {
+		const entry = Object.assign(Object.create(ENTRY), {
 			key,
 			info,
 			answer,
@@ -430,11 +445,11 @@ export function createCache({ clock, policy, reply, format, stats }) {
 			failure,
 			oversize: false,
 			asked,
-			checked: weak(extra?.zones),
+			ref: weak(extra?.zones),
 			seq: ++seq,
 			before: null,
 			after: null
-		};
+		});
 		entry.last = entry.targets.length > 0 ? entry.targets[entry.targets.length - 1] : fold(info.name);
 		return entry;
 	}

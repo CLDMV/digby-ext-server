@@ -14,7 +14,7 @@
  */
 
 /**
- * @fileoverview Slice S7p of CLDMV/digby#13, MEDIUM 4 of the S7 design review: `checked` is a `WeakRef`, and nothing else in the cache
+ * @fileoverview Slice S7p of CLDMV/digby#13, MEDIUM 4 of the S7 design review: `checked` still reads as the index but is held only through a `WeakRef`, and nothing else in the cache
  * or in a finished call keeps a zones index alive. The rows make real garbage collections, the way the S5 rows of the cache do
  * (`--expose-gc` is switched on at run time and read from a new context), and ask the `WeakRef`s of the indexes they made. A control
  * row holds one index on purpose and finds it alive. No sleeps: the clock stand-in, and one turn of the event loop before each collection.
@@ -45,23 +45,64 @@ async function collect() {
 }
 
 describe("S7p nothing keeps a zones index alive (MEDIUM 4)", () => {
-	it("7p.30 `checked` is a WeakRef to the index the call began with, and null when there was none", () => {
+	it("7p.30 `checked` reads as the index the call began with and is held weakly, and is null when there was none", () => {
 		const env = make();
 		const zones = {};
 		const put = env.cache.put(keyOf(NAME), INFO(NAME), good(), { asked: null, zones });
-		expect(put.checked).toBeInstanceOf(WeakRef);
-		expect(put.checked.deref()).toBe(zones);
+		expect(put.ref).toBeInstanceOf(WeakRef);
+		expect(put.checked).toBe(zones);
 		expect(env.cache.put(keyOf("b.example.net."), INFO("b.example.net."), good("10.0.10.8", 60, "b.example.net."), { asked: null }).checked).toBeNull();
 		expect(env.cache.put(keyOf("c.example.net."), INFO("c.example.net."), good("10.0.10.9", 60, "c.example.net."), { asked: null, zones: null }).checked).toBeNull();
-		expect(env.cache.transient(INFO(NAME), good(), { asked: null, zones }).checked.deref()).toBe(zones);
-		expect(env.cache.fail("d.example.net.", INFO("d.example.net."), null, { asked: null, zones }).checked.deref()).toBe(zones);
+		expect(env.cache.transient(INFO(NAME), good(), { asked: null, zones }).checked).toBe(zones);
+		expect(env.cache.fail("d.example.net.", INFO("d.example.net."), null, { asked: null, zones }).checked).toBe(zones);
 		// a pass under another index is remembered the same way
 		const asked = [{ host: HOST, from: null, said: "" }];
 		const entry = env.cache.put(keyOf("e.example.net."), INFO("e.example.net."), good("10.0.10.7", 60, "e.example.net."), { asked, zones });
 		const other = {};
 		expect(env.cache.check(entry, { zones: other, address: () => ({ addresses: [] }) })).toBe(true);
-		expect(entry.checked).toBeInstanceOf(WeakRef);
-		expect(entry.checked.deref()).toBe(other);
+		expect(entry.ref).toBeInstanceOf(WeakRef);
+		expect(entry.checked).toBe(other);
+	});
+
+	it("7p.36 a copy of an entry does not carry the index, and a plain part with its own `checked` is checked by it", () => {
+		const env = make();
+		const zones = {};
+		const asked = [{ host: HOST, from: null, said: "" }];
+		const entry = env.cache.put(keyOf(NAME), INFO(NAME), good(), { asked, zones });
+		expect({ ...entry }.checked).toBeUndefined();
+		expect(Object.keys(entry)).not.toContain("checked");
+		let n = 0;
+		const address = () => (n++, { addresses: [] });
+		expect(env.cache.check({ asked, checked: zones }, { zones, address })).toBe(true);
+		expect(n).toBe(0);
+		expect(env.cache.check({ asked, checked: {} }, { zones, address })).toBe(true);
+		expect(n).toBe(1);
+	});
+
+	it("7p.37 a check under the index the entry has is no new WeakRef, and only a changed index makes one", () => {
+		const env = make();
+		const zones = {};
+		const asked = [{ host: HOST, from: null, said: "" }];
+		const entry = env.cache.put(keyOf(NAME), INFO(NAME), good(), { asked, zones });
+		const address = () => ({ addresses: [] });
+		const Real = globalThis.WeakRef;
+		let made = 0;
+		globalThis.WeakRef = class extends Real {
+			constructor(target) {
+				super(target);
+				made++;
+			}
+		};
+		try {
+			for (let i = 0; i < 100; i++) expect(env.cache.check(entry, { zones, address })).toBe(true);
+			expect(made).toBe(0);
+			const other = {};
+			for (let i = 0; i < 100; i++) expect(env.cache.check(entry, { zones: other, address })).toBe(true);
+			expect(made).toBe(1);
+			expect(entry.checked).toBe(other);
+		} finally {
+			globalThis.WeakRef = Real;
+		}
 	});
 
 	it("7p.31 100 pushes of a zone with an outside answer stored after each: the old indexes go, the answers stay", async () => {
