@@ -435,6 +435,9 @@ describe("digby#80 the option `network`", () => {
 			ask(env, { address: v6(1, 0, 1) });
 			expect(await ask(env, { address: v6(1, 0, 1) })).toMatchObject({ reason: "limit" });
 			ask(env, { address: v6(1, 0, 2) });
+			// the other address is a key of its own, so it waits: a bad key is not one shared key
+			expect(env.miss.size().waiting).toBe(3);
+			expect(env.stats.pending.refused).toBe(1);
 			expect(env.stats.fault).toBe(4);
 			await finish(env);
 			expect(env.miss.size()).toEqual(ZERO);
