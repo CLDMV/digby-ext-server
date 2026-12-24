@@ -243,7 +243,7 @@ row(
 		for (const file of await readdir(root, { recursive: true })) {
 			if (!file.endsWith(".mjs")) continue;
 			const text = await readFile(`${root}${file}`, "utf8");
-			for (const line of text.split("\n")) if (line.includes("createEngine(") && !line.trimStart().startsWith("*")) found.push(`${file}: ${line.trim().slice(0, 28)}`);
+			for (const line of text.split("\n")) if (line.includes("createEngine(") && !line.trimStart().startsWith("*")) found.push(`${file}: ${line.trim().slice(0, 29)}`);
 		}
 		return found;
 	},

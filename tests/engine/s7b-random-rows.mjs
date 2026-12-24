@@ -25,7 +25,7 @@
 
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { env, settle, text, wire } from "../helpers/s7b-env.mjs";
+import { env, follow, settle, text, wire } from "../helpers/s7b-env.mjs";
 import { seeded } from "../helpers/reply-fixtures.mjs";
 import { alias, heldIndex, host, hosted, indexOf, part, recA, recCname, recSoa, routed } from "../helpers/s3-zones.mjs";
 
@@ -121,7 +121,7 @@ function compared(bytes) {
 async function compare({ seed, count, create = null, first = false }) {
 	const world = worlds(seed);
 	const { pick, yes, answers } = world;
-	const result = { replies: 0, waited: 0, wrong: [], unanswered: 0, same: {}, instead: {}, calls: 0 };
+	const result = { replies: 0, waited: 0, wrong: [], unanswered: 0, same: {}, instead: {}, calls: 0, early: 0 };
 	const byCause = (into, errors) => {
 		const cause = errors.join(",") || "none";
 		into[cause] = (into[cause] ?? 0) + 1;
@@ -132,7 +132,7 @@ async function compare({ seed, count, create = null, first = false }) {
 		const sent = [];
 		const push = api.channel.sent.push.bind(api.channel.sent);
 		api.channel.sent.push = (reply) => {
-			sent.push({ reply, zones: api.snap.zones, views: api.snap.views, waited: api.calls.length });
+			sent.push({ reply, zones: api.snap.zones, views: api.snap.views, waited: api.calls.length, at: api.clock.now() });
 			return push(reply);
 		};
 		let id = 0;
@@ -141,7 +141,7 @@ async function compare({ seed, count, create = null, first = false }) {
 				if (step >= 30 || !yes(0.6)) continue;
 				const over = { name: pick(NAMES), type: pick([1, 1, 1, 28]), id: ++id };
 				const source = { address: `10.0.10.${1 + Math.floor(world.random() * 8)}`, port: 40000 };
-				asked.set(over.id, { over, source, calls: api.calls.length });
+				asked.set(over.id, { over, source, calls: api.calls.length, at: api.clock.now() });
 				api.ask(over, source);
 			}
 			if (step < 30 && yes(0.4)) api.push(world.zones());
@@ -153,9 +153,9 @@ async function compare({ seed, count, create = null, first = false }) {
 		await api.pump();
 		result.unanswered += id - sent.length;
 		result.calls += api.calls.length;
-		for (const { reply, zones, views, waited } of sent) {
+		for (const { reply, zones, views, waited, at } of sent) {
 			const got = compared(reply.bytes);
-			const { over, source, calls } = asked.get(got.id);
+			const { over, source, calls, at: began } = asked.get(got.id);
 			const fresh = await env({ index: zones, views, transport: "tcp", answers });
 			await fresh.answer(over, source);
 			const want = compared(fresh.channel.sent[0].bytes);
@@ -163,7 +163,11 @@ async function compare({ seed, count, create = null, first = false }) {
 			if (waited > calls) result.waited++;
 			if (got.all === want.all) {
 				if (got.rcode === 2) byCause(result.same, got.errors);
-			} else if (got.rcode === 2) byCause(result.instead, got.errors);
+			} else if (got.rcode === 2) {
+				byCause(result.instead, got.errors);
+				// reported, not asserted: a query that joined a running call gets that call's time-out, which can be before its own 4 s
+				if (at - began < 4000) result.early++;
+			}
 			else result.wrong.push({ world: k, over, source: source.address, got: got.all, want: want.all });
 		}
 	}
@@ -173,17 +177,18 @@ async function compare({ seed, count, create = null, first = false }) {
 row(
 	"7.56 many clients in one engine, zones and views changing: every reply is what a fresh engine answers at that moment",
 	async () => {
-		const total = { replies: 0, waited: 0, wrong: [], unanswered: 0, same: {}, instead: {}, calls: 0 };
+		const total = { replies: 0, waited: 0, wrong: [], unanswered: 0, same: {}, instead: {}, calls: 0, early: 0 };
 		for (const seed of [3, 11]) {
 			const one = await compare({ seed, count: 60 });
 			total.replies += one.replies;
 			total.waited += one.waited;
 			total.calls += one.calls;
 			total.unanswered += one.unanswered;
+			total.early += one.early;
 			total.wrong.push(...one.wrong);
 			for (const key of ["same", "instead"]) for (const [cause, n] of Object.entries(one[key])) total[key][cause] = (total[key][cause] ?? 0) + n;
 		}
-		console.log("7.56", JSON.stringify({ replies: total.replies, waited: total.waited, calls: total.calls, wrong: total.wrong.length, unanswered: total.unanswered, servfailAsFresh: total.same, servfailInstead: total.instead }));
+		console.log("7.56", JSON.stringify({ replies: total.replies, waited: total.waited, calls: total.calls, wrong: total.wrong.length, unanswered: total.unanswered, servfailAsFresh: total.same, servfailInstead: total.instead, insteadBefore4s: total.early }));
 		return {
 			wrong: total.wrong.slice(0, 5),
 			unanswered: total.unanswered,
@@ -220,6 +225,21 @@ async function faulty(folder, edits) {
 	return (await import(/* @vite-ignore */ pathToFileURL(`${folder}engine.mjs`).href)).createEngine;
 }
 
+/**
+ * The one fault the random worlds meet too seldom to be relied on, made to happen: a first part cut at a zone that goes while the
+ * second is waited for. Without `stop` the part is kept and its target asked alone; else the first name is asked again whole.
+ */
+async function cutGone(create) {
+	const [first, target] = ["www.example.net.", "host.corp.example.com."];
+	const answers = (question, options) => (question.name === first ? follow(options, first, target) : part({ answers: [recA(question.name, "203.0.113.9")] }));
+	const api = await env({ zones: [routed("corp.example.com.")], answers, create });
+	api.ask({ name: first });
+	await api.release();
+	api.push(indexOf([]));
+	await api.pump();
+	return api.last().answers.at(-1) !== `${target} 300 A 203.0.113.7`;
+}
+
 row(
 	"7.56 the comparison notices each of four faults built into the engine",
 	async () => {
@@ -229,8 +249,13 @@ row(
 			const folder = fileURLToPath(new URL(`../../tmp/s7b-fault-${process.pid}-${++n}/`, import.meta.url));
 			await mkdir(folder, { recursive: true });
 			try {
-				const result = await compare({ seed: 3, count: 60, create: await faulty(folder, edits), first: true });
+				const create = await faulty(folder, edits);
+				const result = await compare({ seed: 3, count: 60, create, first: true });
 				noticed[fault] = result.wrong.length > 0;
+				if (fault === "a check without stop") {
+					console.log("7.56 a check without stop: noticed by the random worlds alone:", noticed[fault]);
+					noticed[fault] ||= await cutGone(create);
+				}
 			} finally {
 				await rm(folder, { recursive: true, force: true });
 			}

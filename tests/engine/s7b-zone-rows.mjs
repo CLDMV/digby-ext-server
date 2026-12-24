@@ -316,9 +316,9 @@ row(
 
 /**
  * A resolver that looks for name servers as a resolver does: `address` first, and public DNS only for a name it says nothing about.
- * `outside` collects the names that went to public DNS. It answers 10.0.10.60 when it reached the server at 10.0.10.53, and fails else.
+ * `outside` collects the names that went to public DNS. It answers 10.0.10.60 when it reached the server at `at`, and fails else.
  */
-function servers(walk) {
+function servers(walk, at = "10.0.10.53") {
 	const outside = [];
 	const reach = (options, host, from) => {
 		const said = options.address(host, from);
@@ -332,7 +332,7 @@ function servers(walk) {
 		outside,
 		begin: (question, options) => walk(question, options, reach),
 		answers: (question, options, call, reached) => {
-			if (!reached.includes("10.0.10.53")) throw reject();
+			if (!reached.includes(at)) throw reject();
 			return part({ answers: [recA(question.name, "10.0.10.60")] });
 		}
 	};
@@ -376,21 +376,26 @@ row(
 			if (options.route !== null) return referred(options, reach, "ns2.lan.example.com.");
 			const [stub] = reach(options, "ns.corp.example.net.", null);
 			return reach(options, "ns2.lan.example.com.", { kind: stub.kind, zone: stub.zone });
-		});
+		}, "10.0.10.54");
 		const api = await env({ zones: [...cutAt53(), routed("corp.example.net.", "stub")], begin: model.begin, answers: model.answers });
-		return { seen: [await once(api, ask(APP_DEV), out()), await once(api, ask("www.example.net."), out())], outside: model.outside };
+		const seen = [await once(api, ask(APP_DEV), out()), await once(api, ask("www.example.net."), out())];
+		// the control: a LAN client is given the address, so a SERVFAIL above means that it was held back
+		const inside = [await once(api, ask(APP_DEV)), await once(api, ask("www.example.net."))];
+		return { seen, inside, outside: model.outside };
 	},
-	{ seen: ["2 [23]", "2 [23]"], outside: [] }
+	{ seen: ["2 [23]", "2 [23]"], inside: ["0 [] 10.0.10.60", "0 [] 10.0.10.60"], outside: [] }
 );
 
 row(
 	"7.45 the same one step further, through a public server name: that name is looked up outside, the private one never",
 	async () => {
-		const model = servers((question, options, reach) => referred(options, reach, "ns.example.net.", "ns2.lan.example.com."));
+		const model = servers((question, options, reach) => referred(options, reach, "ns.example.net.", "ns2.lan.example.com."), "10.0.10.54");
 		const api = await env({ zones: cutAt53(), begin: model.begin, answers: model.answers });
-		return { seen: await once(api, ask(APP_DEV), out()), outside: model.outside };
+		const seen = await once(api, ask(APP_DEV), out());
+		const sent = [...model.outside];
+		return { seen, outside: sent, inside: await once(api, ask(APP_DEV)) };
 	},
-	{ seen: "2 [23]", outside: ["ns.example.net."] }
+	{ seen: "2 [23]", outside: ["ns.example.net."], inside: "0 [] 10.0.10.60" }
 );
 
 const APP = "app.example.net.";

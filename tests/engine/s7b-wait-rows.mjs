@@ -388,6 +388,9 @@ row(
 			otherServer: await change({ name: "h.sub.example.com.", from: cutAt("10.0.10.53"), to: cutAt("10.0.10.54") }),
 			leftLan: await change({ from: [Z({ "www.example.com.": W }, { hidden: true })], viewsTo: classifyBy({}, view("guest", { isLan: false, recursion: false }), 2) }),
 			viewsGone: await change({ from, viewsTo: null }),
+			cutWent: await change({ name: "h.sub.example.com.", from: cutAt("10.0.10.53"), to: [Z({})] }),
+			wildcardHidden: await change({ from: [Z({ "*.example.com.": W })], to: [Z({ "*.example.com.": W, "x.www.example.com.": host("10.0.10.7") })] }),
+			viewDropped: await change({ name: CORP, from: [routed("corp.example.com.", "stub")], to: [routed("corp.example.com.", "stub", { views: ["lan"], fingerprint: "b".repeat(64) })], source: out() }),
 			nameAdded: await change({ name: APP, from: [Z({})], to: [Z({ "x.example.com.": host("10.0.10.7") })], answers: () => part({ answers: [recCname(APP, "x.example.com.")], next: "x.example.com." }) })
 		};
 	},
@@ -406,6 +409,9 @@ row(
 			otherServer: [["h.sub.example.com.@sub.example.com.", "h.sub.example.com.@sub.example.com."], 0, [], ["h.sub.example.com. 300 A 203.0.113.7"], []],
 			leftLan: [[APP], 5, [], [], []],
 			viewsGone: [[APP], 2, [14], [], []],
+			cutWent: [["h.sub.example.com.@sub.example.com."], 3, [], [], ["example.com."]],
+			wildcardHidden: [[APP], 0, [], [], ["example.com."]],
+			viewDropped: [[`${CORP}@corp.example.com.`], 5, [], [], []],
 			nameAdded: [[APP], 0, [], [`${APP} 300 CNAME x.example.com.`, "x.example.com. 3600 A 10.0.10.7"], []]
 		};
 	})()
