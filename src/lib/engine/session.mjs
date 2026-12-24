@@ -71,6 +71,8 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 	// messages started since the next-turn timer last ran; nothing else resets it, since several inputs or drains can come in one turn of the event loop
 	let turn = 0;
 	let turnStarted = 0;
+	// when the last start ended: a connection that was quiet for SPAN begins a new turn, so a query long after the last one does not wait for the timer
+	let lastStart = 0;
 	let again = false;
 	let nextTimer = null;
 	// the partial message: octets received that no framed message has used yet
@@ -206,6 +208,7 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 		while (!dead) {
 			if (listLength() > 0) {
 				if (nextTimer !== null || !canStart()) break;
+				if (turn > 0 && nextTimer === null && now() - lastStart >= SPAN) turn = 0;
 				if (turn === 0) turnStarted = now();
 				if (turn >= TURN || (turn > 0 && now() - turnStarted >= SPAN)) {
 					nextTimer = timers.set(() => {
@@ -223,6 +226,7 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 				}
 				turn++;
 				start(message);
+				lastStart = now();
 				continue;
 			}
 			if (ended || !canStart()) break;
@@ -301,7 +305,11 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 	}
 
 	// the client may end its side first: its answers still go out (a socket that is not half-open would drop them)
-	stream.allowHalfOpen = true;
+	try {
+		stream.allowHalfOpen = true;
+	} catch {
+		// a stream whose allowHalfOpen can't be set keeps its own setting; the transport is told to open sockets half-open
+	}
 	stream.on("readable", onReadable);
 	stream.on("end", onEnd);
 	stream.on("drain", onDrain);
