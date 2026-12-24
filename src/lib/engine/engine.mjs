@@ -27,7 +27,7 @@
  * run and the `send` or `fetch` that ends it.
  */
 
-import { parseAddress } from "./address.mjs";
+import { clientKey, parseAddress } from "./address.mjs";
 import { answer, resume } from "./answer.mjs";
 import { createBodies } from "./bodies.mjs";
 import { cacheKey, createCache } from "./cache.mjs";
@@ -233,7 +233,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 			? null
 			: (question, options) =>
 					resolve(question, { ...options, address: (host, from) => options.address(host, from === null || from === undefined ? null : { kind: from.kind, zone: from.zone }) });
-	const misses = injected ?? createMiss({ stats, clock, timers: timers ?? TIMERS, policy: current, cache, resolve: resolver });
+	const misses = injected ?? createMiss({ stats, clock, timers: timers ?? TIMERS, policy: current, cache, resolve: resolver, network: clientKey });
 	void log;
 
 	let generation = null;
