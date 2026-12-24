@@ -108,6 +108,7 @@ export function rrsetOf(node, type) {
  *
  * | kind | meaning |
  * |---|---|
+ * | `aside` | something here is set aside (CLDMV/digby#77), by the node's mark `aside: { types, rest, below }`. `below` at a node on the way or at the name, DS included: `node` is null, so nobody takes another name's addresses. The type in `types`, or `rest`, with no rrset of the type: `node` is the one that has the mark. ANY at a marked node with no rrset too |
  * | `cut` | a node below the apex with `delegation`, unless it is the query name and the type is DS. `name` and `node` are the cut's |
  * | `data` | the node has the type. `rrset`, `owner` |
  * | `cname` | the node has a CNAME and not the type (type isn't CNAME or ANY). `rrset` is the CNAME |
@@ -116,7 +117,8 @@ export function rrsetOf(node, type) {
  * | `nxdomain` | no node and no wildcard |
  * | `fault` | the closest encloser's wildcard is a delegation: RFC 4592 section 4.2 leaves that undefined |
  *
- * For a wildcard match `wildcard` is the wildcard's own name, `owner` is the query name, and `node` is the wildcard's node.
+ * For a wildcard match `wildcard` is the wildcard's own name, `owner` is the query name, and `node` is the wildcard's node (null
+ * for a wildcard with `below`).
  * @param {{ key: string, soa: object|null }} prepared - a primary or secondary zone
  * @param {object} nodes - from {@link nodesFor}
  * @param {string} name - the folded query name, at or below the zone
@@ -132,17 +134,21 @@ export function lookup(prepared, nodes, name, type) {
 	while (at >= 0 && starts[at] >= apex) at--;
 	let encloser = key;
 	let node = Object.hasOwn(nodes, key) ? nodes[key] : null;
+	// The mark of the last node walked, so that each node's is read once. The apex has no `below`.
+	let aside;
 	for (; at >= 0; at--) {
 		const candidate = name.slice(starts[at]);
 		if (!Object.hasOwn(nodes, candidate)) {
 			return missing(nodes, name, type, encloser);
 		}
 		const below = nodes[candidate];
+		aside = below.aside;
+		if (aside?.below) return { kind: "aside", name: candidate, owner: candidate, node: null, rrset: null, wildcard: null, closest: encloser };
 		if (below.delegation && !(candidate === name && type === TYPE_DS)) return { kind: "cut", name: candidate, owner: candidate, node: below, rrset: null, wildcard: null, closest: encloser };
 		encloser = candidate;
 		node = below;
 	}
-	return exact(prepared, node, name, type, null, encloser);
+	return exact(prepared, node, name, type, null, encloser, encloser === key ? node?.aside : aside);
 }
 
 /**
@@ -157,8 +163,10 @@ function missing(nodes, name, type, encloser) {
 	const wildcard = encloser === "." ? "*." : `*.${encloser}`;
 	if (!Object.hasOwn(nodes, wildcard)) return { kind: "nxdomain", name, owner: name, node: null, rrset: null, wildcard: null, closest: encloser };
 	const node = nodes[wildcard];
+	const aside = node.aside;
+	if (aside?.below) return { kind: "aside", name, owner: name, node: null, rrset: null, wildcard, closest: encloser };
 	if (node.delegation) return { kind: "fault", name, owner: name, node, rrset: null, wildcard, closest: encloser };
-	return exact(null, node, name, type, wildcard, encloser);
+	return exact(null, node, name, type, wildcard, encloser, aside);
 }
 
 /**
@@ -169,13 +177,14 @@ function missing(nodes, name, type, encloser) {
  * @param {number} type
  * @param {string|null} wildcard
  * @param {string} closest
+ * @param {{ types: number[], rest: boolean }|undefined} aside - the node's mark
  * @returns {object}
  */
-function exact(prepared, node, name, type, wildcard, closest) {
+function exact(prepared, node, name, type, wildcard, closest, aside) {
 	const out = { kind: "nodata", name, owner: name, node, rrset: null, wildcard, closest };
 	if (node === null) return out;
 	if (type === TYPE_ANY) {
-		out.kind = "any";
+		out.kind = aside !== undefined && Object.keys(node.rrsets).length === 0 ? "aside" : "any";
 		return out;
 	}
 	// At the apex the SOA comes from the prepared zone, whose serial is the snapshot's (the stored rrset keeps the old one).
@@ -188,6 +197,11 @@ function exact(prepared, node, name, type, wildcard, closest) {
 	if (rrset !== undefined) {
 		out.kind = "data";
 		out.rrset = rrset;
+		return out;
+	}
+	// Before the CNAME: a closed type is never answered by another record.
+	if (aside !== undefined && (aside.rest || aside.types.includes(type))) {
+		out.kind = "aside";
 		return out;
 	}
 	if (type !== TYPE_CNAME) {

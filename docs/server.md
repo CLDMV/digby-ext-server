@@ -56,6 +56,16 @@ await self.server.snapshot.zones.release({ activation: "01JF…", number: 7 }); 
 ```
 
 - **`set`** validates the whole container and builds the index, and refuses with `BAD_SNAPSHOT` (field `snapshot`, the message naming the first problem) when a check fails. One bad zone refuses the whole push, and the previous index stays in use. A refused push ends no hold. A snapshot that passed once is not checked again: what was prepared for it is kept by the frozen snapshot object. Disabled zones are not served and are left out of the index's `zones` and `above`; their names are kept in `disabled`.
+- **Records set aside** (CLDMV/digby#77): zones leaves a record that breaks a rule out of a snapshot and puts a mark on its name. A node may carry `aside: { types: [16], rest: false, below: false }`; a node without one is served as ever.
+
+  | Field | What is closed |
+  |---|---|
+  | `types` | these types. A closed type has no rrset in the node |
+  | `rest` | every type the node has no rrset for |
+  | `below` | every question at or below the name. Never on the zone's own name |
+
+  A client that asks for something closed gets SERVFAIL with extended error 14 (Not Ready) and empty sections: never "doesn't exist", never another record's answer, also at the end of a CNAME chain. It names no reason. The same goes for a DS question at a zone of ours whose parent zone has closed the NS or DS at that name. `address` gives a name server with a closed address the addresses that are left, or an empty list, also below the delegation in use, where it otherwise says nothing about a name.
+- **`held: "outside"`** on a primary or secondary snapshot serves the zone to the LAN only and answers clients outside with SERVFAIL, as `older` with `lan: true` does. No other value is accepted. A hold for every client still wins, and when it ends the zone goes back to `"outside"`.
 - **`hold`** stops the server using a zone's old version for clients outside the LAN (`everyone: false`), or for every client (`everyone: true`), before a change that affects privacy is written. It puts a new index in place with the zone held and raises the index's `strict` number, so a query that was waiting for the resolver sees the hold when it runs again, and no query made after the hold joins a call from before it. A hold that changes nothing only adds its number. A hold on a zone the server doesn't have marks nothing and is applied to the first index that has it. It still raises `strict`, unless a hold at least as strict is open on that name already: a query from before the zone left may be waiting with its old data. `number` is new for every attempt and never used again within an activation.
 - **`release`** ends a hold after a rollback. A release for a number the server doesn't know is remembered (the last 1,000, with their activation), because the undo of an action can arrive before its hold.
 - **A hold ends** when an accepted push names its number in `settled`, or when a push of a newer activation is accepted. A hold is identified by its activation and number together.

@@ -184,6 +184,29 @@ function addressesOf(node) {
 }
 
 /**
+ * A name server at or below the delegation in use whose A or AAAA is set aside in one of our hosted zones (CLDMV/digby#77): the
+ * addresses that are left, or an empty list, so that no other server of the delegation is asked for it. Null in every other case:
+ * the delegation's own servers are asked, as for any name there. `lookup` isn't used: it would stop at the cut. `below` doesn't
+ * count here.
+ * @param {object} zone - the closest zone at or above the name
+ * @param {{ view: string, isLan: boolean }} client
+ * @param {string} name - folded
+ * @returns {{ addresses: string[] }|null}
+ */
+function leftBelowCut(zone, client, name) {
+	if (zone.closed !== null) return null;
+	const kind = zone.snapshot.kind;
+	if (kind !== "primary" && kind !== "secondary") return null;
+	const nodes = nodesFor(zone, client);
+	if (!Object.hasOwn(nodes, name)) return null;
+	const node = nodes[name];
+	const aside = node.aside;
+	if (aside === undefined) return null;
+	const closed = (type) => aside.types.includes(type) || (aside.rest && rrsetOf(node, type) === undefined);
+	return closed(TYPE_A) || closed(TYPE_AAAA) ? { addresses: addressesOf(node) } : null;
+}
+
+/**
  * The addresses of a name server's host name for this client, looked up as an ordinary A and AAAA question in the zones it may see: a
  * hosted zone, a wildcard and `stripped` included, glue at or below a cut first (RFC 1034 section 4.3.2 step 3b: "whatever addresses are
  * available"). A name in a held, failed, disabled, forward or stub zone has none here.
@@ -258,8 +281,9 @@ function addressOf(index, client, host, from, stats) {
 	}
 	// A held zone (21.3), after the lines for a hidden one: a client from whom the zone was hidden learns nothing new from a hold.
 	if (heldFor(zone, client)) return none();
-	// The delegated zone in use: at or below the cut of a delegation, with no closer zone of ours, its own servers are asked.
-	if (from !== null && from !== undefined && from.kind === "delegation" && typeof from.zone === "string" && isAtOrBelow(name, from.zone) && !isAtOrBelow(zone.key, from.zone)) return null;
+	// The delegated zone in use: at or below the cut of a delegation, with no closer zone of ours, its own servers are asked,
+	// except for a host whose address is set aside here.
+	if (from !== null && from !== undefined && from.kind === "delegation" && typeof from.zone === "string" && isAtOrBelow(name, from.zone) && !isAtOrBelow(zone.key, from.zone)) return leftBelowCut(zone, client, name);
 	if (zone.closed !== null) return none();
 	const kind = zone.snapshot.kind;
 	if (kind === "forward" || kind === "stub") return viewMayUse(zone, client) ? { route: zone.route } : none();

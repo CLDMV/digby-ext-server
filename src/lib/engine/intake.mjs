@@ -124,7 +124,11 @@ function prepare(key, snapshot) {
 	let soa = null;
 	let negative = null;
 	let route = null;
+	let held = null;
 	if (snapshot.kind === "primary" || snapshot.kind === "secondary") {
+		// Zones holds a zone for clients outside when it can't say whether the zone is private (CLDMV/digby#77).
+		held = snapshot.held ?? null;
+		if (held !== null && held !== "outside") refuse(`"${key}" has a held that is not "outside", got ${show(held)}`);
 		const rdata = snapshot.soa?.records?.[0];
 		if (!isObject(rdata)) refuse(`"${key}" has no soa.records[0]`);
 		if (!Number.isInteger(snapshot.serial)) refuse(`"${key}" has a serial that is not an integer`);
@@ -143,7 +147,7 @@ function prepare(key, snapshot) {
 		if (typeof snapshot.fingerprint !== "string" || snapshot.fingerprint === "") refuse(`"${key}" has no fingerprint`);
 		route = Object.freeze({ kind: snapshot.kind, id: `${key}#${snapshot.fingerprint}`, zone: key, to });
 	}
-	const prepared = Object.freeze({ key, snapshot, closed: null, held: null, hidden, soa, negative, route });
+	const prepared = Object.freeze({ key, snapshot, closed: null, held, hidden, soa, negative, route });
 	return { key, disabled: false, hidden, prepared };
 }
 

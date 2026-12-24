@@ -153,7 +153,7 @@ function fail(result, rcode, error) {
 	result.pending = null;
 }
 
-/** SERVFAIL with extended error 14, Not Ready: a failed or held zone, and what a disabled zone answers for now (decision 1). */
+/** SERVFAIL with extended error 14, Not Ready: a failed or held zone, a record set aside, and what a disabled zone answers for now (decision 1). */
 function notReady(result) {
 	fail(result, SERVFAIL, extended(14));
 }
@@ -294,7 +294,8 @@ function sideAbove(ctx, found) {
  * A DS question at a zone's own name (section 6.9), in this order:
  *
  * 1. the next shorter visible zone is hosted and has a node with a delegation there, and the name isn't below another cut of that
- *    zone (it has no say there, RFC 1034 section 4.3.2 step 3b): its DS rrset, or NODATA with its SOA;
+ *    zone (it has no say there, RFC 1034 section 4.3.2 step 3b): its DS rrset, or NODATA with its SOA. SERVFAIL when that zone
+ *    has set aside the NS, or the DS, at that very name (CLDMV/digby#77);
  * 2. the zone at the name is closed or held: SERVFAIL;
  * 3. the name is on the reserved list, DO is set, the client has recursion and RD: `pending` to the side above;
  * 4. the zone is hosted: NODATA with the zone's own SOA, AA=1, and nobody is asked;
@@ -310,23 +311,32 @@ function dsAtApex(ctx, result, step, found, name) {
 	const parent = parentZone(index, found.key, ctx.lan);
 	if (parent !== null && parent.closed === null && (parent.snapshot.kind === "primary" || parent.snapshot.kind === "secondary")) {
 		const nodes = nodesFor(parent, client);
-		if (Object.hasOwn(nodes, name) && nodes[name].delegation && lookup(parent, nodes, name, TYPE_DS).kind !== "cut") {
-			step.zone = parent.key;
-			if (heldFor(parent, client)) {
-				step.found = "held";
-				return notReady(result);
+		if (Object.hasOwn(nodes, name) && (nodes[name].delegation || nodes[name].aside?.below)) {
+			const r = lookup(parent, nodes, name, TYPE_DS);
+			const closed = r.kind === "aside" && r.name === name;
+			// A walk that ended further up, at a cut or at a name set aside, leaves the parent no say here.
+			if (closed || (r.kind !== "cut" && r.kind !== "aside")) {
+				step.zone = parent.key;
+				if (heldFor(parent, client)) {
+					step.found = "held";
+					return notReady(result);
+				}
+				result.zone = parent.key;
+				if (closed) {
+					step.found = "aside";
+					return notReady(result);
+				}
+				const ds = rrsetOf(nodes[name], TYPE_DS);
+				if (result.steps.length === 1) result.aa = true;
+				if (ds !== undefined) {
+					step.found = "data";
+					addHosted(result, recordsOf(name, TYPE_DS, ds, true));
+					result.limit = { kind: "answer", name: result.chain.name };
+					return;
+				}
+				step.found = "nodata";
+				return negative(result, parent, NOERROR);
 			}
-			const ds = rrsetOf(nodes[name], TYPE_DS);
-			result.zone = parent.key;
-			if (result.steps.length === 1) result.aa = true;
-			if (ds !== undefined) {
-				step.found = "data";
-				addHosted(result, recordsOf(name, TYPE_DS, ds, true));
-				result.limit = { kind: "answer", name: result.chain.name };
-				return;
-			}
-			step.found = "nodata";
-			return negative(result, parent, NOERROR);
 		}
 	}
 	if (found.closed === "disabled") {
@@ -456,6 +466,11 @@ function atHosted(ctx, result, step, found, name) {
 	}
 	if (r.kind === "cut") {
 		atCut(ctx, result, step, found, nodes, r, name);
+		return null;
+	}
+	if (r.kind === "aside") {
+		// A record set aside (CLDMV/digby#77): no reason is given, and a chain that ends here is SERVFAIL as a whole. Not a fault.
+		notReady(result);
 		return null;
 	}
 	if (first) result.aa = true;
