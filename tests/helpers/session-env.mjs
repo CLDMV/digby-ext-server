@@ -55,12 +55,14 @@ export const joined = (chunks) => Buffer.concat(chunks.map((c) => Buffer.from(c)
  * (`write()` returns false) until `release()` lets the held writes finish, as a client that does not read does.
  * @param {{ hold?: boolean, mark?: Function }} [options]
  */
-export function peer({ hold = false, mark = null } = {}) {
+export function peer({ hold = false, mark = null, autoDestroy = true, slowDestroy = false } = {}) {
 	const written = [];
 	const held = [];
+	const closing = [];
 	const state = { destroyed: false, ended: false, errors: 0, closed: false, writes: 0, atEnd: null };
 	const stream = new Duplex({
 		readableHighWaterMark: 1 << 16,
+		autoDestroy,
 		writableHighWaterMark: hold ? 1 : 1 << 20,
 		read() {},
 		write(chunk, encoding, callback) {
@@ -77,7 +79,9 @@ export function peer({ hold = false, mark = null } = {}) {
 		},
 		destroy(error, callback) {
 			state.destroyed = true;
-			callback(error);
+			// a stream whose close is slow: 'close' comes when the row lets it
+			if (slowDestroy) closing.push(() => callback(error));
+			else callback(error);
 		}
 	});
 	stream.on("close", () => {
@@ -99,6 +103,10 @@ export function peer({ hold = false, mark = null } = {}) {
 			for (const callback of held.splice(0)) callback();
 		},
 		held: () => held.length,
+		/** Let a slow destroy finish. */
+		closeNow() {
+			for (const finish of closing.splice(0)) finish();
+		},
 		/** The messages written so far, split by their length prefixes and decoded. */
 		replies() {
 			const framer = wire.framer.create();

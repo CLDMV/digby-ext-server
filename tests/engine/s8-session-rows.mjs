@@ -283,6 +283,30 @@ row("8.7 a reply that fills the stream stops the idle time at once, also when th
 	return { whileFull, justBefore, destroyed: s.far.state.destroyed };
 }, { whileFull: false, justBefore: false, destroyed: true });
 
+row("P3 a stream that is destroyed but has not closed yet: nothing more is started, and everything is let go when it closes", async () => {
+	const h = held();
+	const s = await sessionEnv({ policy: { rrl: { rate: 0 }, tcp: { pipeline: 2 } }, misses: h.misses, peer: { slowDestroy: true } });
+	s.far.send(many(10, slow));
+	await until(() => h.calls.length === 2);
+	s.far.stream.destroy();
+	await settle();
+	h.releaseAll();
+	await settle();
+	const started = s.counters().queries.tcp;
+	s.far.closeNow();
+	await until(() => s.far.state.closed);
+	return { started, calls: h.calls.length, size: s.session.size(), timers: s.clock.pending() };
+}, { started: 2, calls: 0, size: { unanswered: 0, list: 0, timers: 0, stream: false }, timers: 0 });
+
+row("P3 an error on a stream that does not destroy itself: the session lets go and destroys it", async () => {
+	const s = await sessionEnv({ policy: OPEN, peer: { autoDestroy: false } });
+	s.far.send([0x00, 0x30, 0x01]);
+	await settle();
+	s.far.stream.emit("error", new Error("reset"));
+	await until(() => s.far.state.destroyed);
+	return { destroyed: s.far.state.destroyed, size: s.session.size(), timers: s.clock.pending() };
+}, { destroyed: true, size: { unanswered: 0, list: 0, timers: 0, stream: false }, timers: 0 });
+
 row("P9 close() destroys the stream, drops the list and leaves nothing behind", async () => {
 	const h = held();
 	const s = await sessionEnv({ policy: OPEN, misses: h.misses });

@@ -32,11 +32,15 @@ import { peer } from "../helpers/session-env.mjs";
 
 const SOURCE = new URL("../../src/lib/engine/session.mjs", import.meta.url);
 
-/** The session module made from the file's text with one change, imported from a data URL (the file imports nothing). */
-export async function faulty(was, now) {
+/**
+ * The session made from the file's text with one change. The file imports nothing and has one export, so its text is run as a
+ * function body; no module loader is involved.
+ */
+export function faulty(was, now) {
 	const text = readFileSync(SOURCE, "utf8");
 	if (text.split(was).length !== 2) throw new Error(`the fault does not fit exactly once: ${was}`);
-	return import(`data:text/javascript;base64,${Buffer.from(text.replace(was, () => now)).toString("base64")}`);
+	const body = text.replace(was, () => now).replace("export function createSession", "function createSession");
+	return { createSession: new Function(`${body}\nreturn createSession;`)() };
 }
 
 const FAULTS = {
@@ -75,6 +79,8 @@ async function world(seed, module) {
 		for (let n = 0; n < count; n++) {
 			const pipeline = int(1, 8);
 			const hold = chance(0.4);
+			// most sessions have a long idle time; some a short one, which the clock steps can pass
+			const idle = chance(0.25) ? 1000 : 120_000;
 			const total = int(3, 40);
 			const queries = Array.from({ length: total }, (_, id) => ({ id, slow: chance(0.5) }));
 			const bytes = Buffer.concat(queries.map((q) => Buffer.from(framed({ id: q.id, name: q.slow ? "slow.example.net." : "www.example.com." }))));
@@ -85,8 +91,8 @@ async function world(seed, module) {
 				at += size;
 			}
 			const far = peer({ hold });
-			const state = { n, pipeline, hold, queries, chunks, next: 0, ended: false, destroyed: false, inflight: 0, refused: false, far };
-			const settings = { current: readPolicy({ rrl: { rate: 0 }, tcp: { pipeline, idle: 120_000 } }) };
+			const state = { n, pipeline, hold, idle, queries, chunks, next: 0, ended: false, destroyed: false, inflight: 0, refused: false, far };
+			const settings = { current: readPolicy({ rrl: { rate: 0 }, tcp: { pipeline, idle } }) };
 			// the engine as this session sees it: every start is counted, and checked against the limits
 			const engine = {
 				open: (args) => {
@@ -155,11 +161,13 @@ async function world(seed, module) {
 			}
 			if (roll < 0.83 && chance(0.3)) {
 				s.destroyed = true;
-				s.far.stream.destroy();
+				// a plain destroy, or one with an error
+				if (chance(0.4)) s.far.stream.destroy(new Error("reset"));
+				else s.far.stream.destroy();
 				return `x${s.n}`;
 			}
 			if (roll < 0.9) {
-				env.clock.advance(0);
+				env.clock.advance(chance(0.5) ? 0 : 300);
 				return "t";
 			}
 			return "w";
@@ -202,6 +210,13 @@ async function world(seed, module) {
 				if (s.ended && s.session.size().stream) violations.push(`session ${s.n}: the stream is still kept`);
 			}
 			if (s.far.state.errors > 0 && !s.destroyed) violations.push(`session ${s.n}: an error on the stream`);
+			// a stream the test did not destroy was destroyed by the session: only the idle limit may do that
+			if (!s.destroyed && !s.ended && s.far.state.destroyed && s.idle > 1000) violations.push(`session ${s.n}: destroyed with an idle time of ${s.idle}`);
+			// whatever finished by itself holds nothing: no timer, no query, no stream
+			if (!s.destroyed && s.ended) {
+				const size = s.session.size();
+				if (size.timers !== 0 || size.unanswered !== 0 || size.list !== 0) violations.push(`session ${s.n}: a finished session still holds ${JSON.stringify(size)}`);
+			}
 		}
 		if (failures.length > 0) violations.push(`unhandled: ${failures.join("; ")}`);
 		for (const s of sessions) s.session.close();
@@ -246,8 +261,8 @@ row("8.R random: many sessions with random chunks, slow answers, drains and ends
 	}
 	const real = await import("../../src/lib/engine/session.mjs");
 	const good = await many(worlds, 1000, real);
-	const slot = await many(60, 1000, await faulty(...FAULTS.slot));
-	const reading = await many(60, 1000, await faulty(...FAULTS.reading));
+	const slot = await many(60, 1000, faulty(...FAULTS.slot));
+	const reading = await many(60, 1000, faulty(...FAULTS.reading));
 	console.log(`8.R random: ${worlds} worlds, ${good.sessions} sessions, ${good.queries} queries, ${good.different} different worlds; faults found: slot never given back ${slot.found.length} of 60, read while the list is not empty ${reading.found.length} of 60`);
 	return {
 		generatorRepeats: pairs.size !== draws,
