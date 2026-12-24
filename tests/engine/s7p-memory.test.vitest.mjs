@@ -79,6 +79,27 @@ describe("S7p nothing keeps a zones index alive (MEDIUM 4)", () => {
 		expect(n).toBe(1);
 	});
 
+	it("7p.39 an entry checked against 50 other indexes in turn keeps none of them", async () => {
+		const env = make();
+		const refs = [];
+		const asked = [{ host: HOST, from: null, said: "" }];
+		const entry = env.cache.put(keyOf(NAME), INFO(NAME), good(), { asked, zones: index(refs) });
+		const address = () => ({ addresses: [] });
+		for (let i = 0; i < 50; i++) expect(env.cache.check(entry, { zones: index(refs), address })).toBe(true);
+		await collect();
+		expect(alive(refs)).toBe(0);
+		expect(entry.checked).toBeNull();
+	});
+
+	it("7p.38 an entry with no index is not taken for one checked against null zones: address is still asked", () => {
+		const env = make();
+		const asked = [{ host: HOST, from: null, said: "10.0.10.53" }];
+		const entry = env.cache.put(keyOf(NAME), INFO(NAME), good(), { asked });
+		expect(entry.checked).toBeNull();
+		expect(env.cache.check(entry, { zones: null, address: () => ({ addresses: [] }) })).toBe(false);
+		expect(env.cache.check(entry, { zones: null, address: () => ({ addresses: ["10.0.10.53"] }) })).toBe(true);
+	});
+
 	it("7p.37 a check under the index the entry has is no new WeakRef, and only a changed index makes one", () => {
 		const env = make();
 		const zones = {};
@@ -100,6 +121,12 @@ describe("S7p nothing keeps a zones index alive (MEDIUM 4)", () => {
 			for (let i = 0; i < 100; i++) expect(env.cache.check(entry, { zones: other, address })).toBe(true);
 			expect(made).toBe(1);
 			expect(entry.checked).toBe(other);
+			// the setter itself makes none when the index is the one it has
+			entry.checked = other;
+			entry.checked = other;
+			expect(made).toBe(1);
+			entry.checked = zones;
+			expect(made).toBe(2);
 		} finally {
 			globalThis.WeakRef = Real;
 		}

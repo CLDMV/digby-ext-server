@@ -304,7 +304,7 @@ export function createCache({ clock, policy, reply, format, stats }) {
 	 */
 	function holds(entry, context, write) {
 		const { zones, address, stop } = context;
-		if (zones !== undefined && entry.checked === zones) return true;
+		if (zones !== undefined && zones !== null && entry.checked === zones) return true;
 		const next = (entry.answer ?? entry).next ?? null;
 		const cut = next !== null && typeof stop === "function";
 		if (cut) {
