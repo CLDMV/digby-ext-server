@@ -111,6 +111,22 @@ After every wait the question is worked out again from the top: the client is cl
 
 **Without a resolver** (`status().resolver` is false) every question that has to leave the zones and isn't cached is SERVFAIL with extended error 14, Not Ready.
 
+## Transports (CLDMV/digby#115)
+
+The engine answers over four transports. What differs between them is one table, `src/lib/engine/transport.mjs`:
+
+| | `udp` | `tcp` | `tls` | `https` |
+|---|---|---|---|---|
+| `limited`: replies pass the rate limiter | yes | no | no | no |
+| `whole`: up to 65,535 octets, never cut | no | yes | yes | yes |
+| `minimal`: ANY may get one type only | yes | no | no | no |
+| `keepalive`: the answer names the idle time when asked | no | yes | yes | no |
+| `padded`: padding when asked | no | no | yes | yes |
+
+The engine takes all four; nothing listens for `tls` or `https` yet.
+
+**Padding.** A question over `tls` or `https` that carries the padding option (RFC 7830) gets a reply padded to the next multiple of 468 octets (RFC 8467 section 4.1), at most 65,535. The UDP size in the question's OPT record doesn't cap it. Over UDP and plain TCP the option is ignored.
+
 ## When you change a zone
 
 **Deleting a zone, creating one, or making a private zone public again** can take a while to be seen: a device that was told a name doesn't exist may believe it for up to 3 hours.

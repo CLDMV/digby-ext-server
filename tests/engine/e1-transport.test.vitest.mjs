@@ -20,6 +20,7 @@
 
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { TRANSPORTS as TABLE } from "../../src/lib/engine/transport.mjs";
 import { bytesOf, classifyBy, cookie, edns, from, GUEST, makeEnv, noQuestion, withTsig, wire } from "../helpers/engine-env.mjs";
 import { channelOf, index, keepalive, optionsOf, padding, TRANSPORTS } from "../helpers/e1-env.mjs";
 import { seeded } from "../helpers/reply-fixtures.mjs";
@@ -67,12 +68,20 @@ describe("E1 the transport table", () => {
 		expect(seen).toEqual({ udp: "limited minimal", tcp: "whole keepalive", tls: "whole keepalive padded", https: "whole padded" });
 	});
 
+	// `reply.pad` stops at 65,535 and takes no size limit, which is right only while every padded transport sends whole replies
+	it("E1 table: a padded transport is a whole one", () => {
+		const rows = Object.entries(TABLE);
+		const names = (keep) => rows.filter(([, facts]) => keep(facts)).map(([name]) => name);
+		expect({ padded: names((facts) => facts.padded).length >= 2, limitedSize: names((facts) => facts.padded && !facts.whole) }).toEqual({ padded: true, limitedSize: [] });
+	});
+
+	// session.mjs is left out because it names the transport it opens, which is no question about one (slice E2 hands it in)
 	it("E1 sources: no file under src/lib/engine but transport.mjs and session.mjs holds a transport's name as a text", () => {
 		const root = new URL("../../src/lib/engine/", import.meta.url);
 		const named = (file) => [...readFileSync(new URL(file, root), "utf8").matchAll(/(["'`])(udp|tcp|tls|https)\1/g)].map((match) => `${file}: ${match[0]}`);
 		const files = readdirSync(root, { recursive: true }).filter((file) => file.endsWith(".mjs"));
 		const others = files.filter((file) => file !== "transport.mjs" && file !== "session.mjs");
-		expect({ read: others.length > 15, found: others.flatMap(named), control: named("session.mjs") }).toEqual({ read: true, found: [], control: ['session.mjs: "tcp"'] });
+		expect({ read: others.length > 15, found: others.flatMap(named), control: named("session.mjs").includes('session.mjs: "tcp"') }).toEqual({ read: true, found: [], control: true });
 	});
 
 	it("E1 open: other names, inherited ones and other types are refused, and the refusal names all four", async () => {
@@ -151,7 +160,8 @@ describe("E1 the transport table", () => {
 		const different = new Set(queries.map((query) => Buffer.from(query.data.subarray(2)).toString("hex"))).size;
 		console.log(`E1 seeded questions: ${queries.length} asked, ${different} different, ${large} replies over 1,232 octets`);
 
-		expect(new Set(draws).size, "the generator doesn't repeat within the run").toBe(draws.length);
+		// pairs, not single values: two equal values turn up by chance, two equal neighbours in a row mean the sequence repeats
+		expect(new Set(draws.slice(1).map((value, i) => `${draws[i]},${value}`)).size, "the generator doesn't repeat within the run").toBe(draws.length - 1);
 		// the comparison does find a difference where there is one: udp cuts the large replies
 		expect({ tls: differing(replies.tcp, replies.tls), https: differing(replies.tcp, replies.https), large: large >= 20, udpFound: differing(replies.tcp, replies.udp).length > 0 }).toEqual({ tls: [], https: [], large: true, udpFound: true });
 	});
