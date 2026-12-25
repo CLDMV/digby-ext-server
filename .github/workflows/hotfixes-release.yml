@@ -6,7 +6,7 @@
 #	@Email: <Shinrai@users.noreply.github.com>
 #	-----
 #	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
-#	@Last modified time: 2026-12-20T15:08:23-08:00 (1797808103)
+#	@Last modified time: 2026-12-25T13:17:51-08:00 (1798233471)
 #	-----
 #	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
 #
@@ -47,6 +47,16 @@ jobs:
         with:
             package_name: "@cldmv/digby-ext-server"
             build_command: "npm run build:ci"
+            # Optional build cache around every build step (release-PR build) (expensive output such as
+            # a compiled wasm module or a downloaded toolchain). The paths must be
+            # gitignored. No paths = no cache. See docs/conventions/build-cache.md.
+            # build_cache_paths: |
+            #     .cache/toolchains
+            #     .cache/build
+            # build_cache_key_files: |
+            #     src/c/**
+            #     scripts/build-wasm.mjs
+            # node_project: false # config/infra repo with no Node project: skip the release build (default true)
         secrets:
             # Map your repo/org secrets to the expected names.
             BOT_APP_CLIENT_ID: ${{ secrets.CLDMV_BOT_APP_CLIENT_ID }}

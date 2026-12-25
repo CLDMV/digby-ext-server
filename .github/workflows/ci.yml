@@ -6,7 +6,7 @@
 #	@Email: <Shinrai@users.noreply.github.com>
 #	-----
 #	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
-#	@Last modified time: 2026-12-20T15:08:23-08:00 (1797808103)
+#	@Last modified time: 2026-12-25T13:17:51-08:00 (1798233471)
 #	-----
 #	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
 #
@@ -38,7 +38,8 @@ on:
     #     `commit-gate` job skips the matrix for that commit on the push path,
     #     so the release PR's run is the one that tests it. Any other release
     #     PR head was tested by its push run, and the pull_request run skips
-    #     CI (see the `status-owner` job).
+    #     CI (see the `status-owner` job), unless no push run exists for that
+    #     head (GitHub never created the push event); then this run tests it.
     # `branches:` includes the v4 integration branches so PRs targeting
     # `next` / `hotfixes` get CI too — feature PRs from forks would
     # otherwise get nothing. Non-fork feature PRs still skip the
@@ -59,7 +60,7 @@ on:
                 required: false
                 default: "lts/*"
             min_node_version:
-                description: "Minimum Node.js version for matrix testing (default: 24.15.0 — the package's devEngines runtime floor)"
+                description: "Minimum Node.js version for matrix testing (default: 24.15.0, the dev toolchain floor; keep it equal to package.json devEngines, not engines)"
                 type: string
                 required: false
                 default: "24.15.0"
@@ -79,7 +80,7 @@ on:
                 required: false
                 default: "npm"
             test_environment:
-                description: "Environment for tests (affects NODE_ENV and NODE_OPTIONS --conditions flag)"
+                description: "Environment for tests in src mode (the default): sets NODE_ENV and the NODE_OPTIONS --conditions flag. No effect in dist mode (test_target: dist), where the action injects no NODE_ENV and no --conditions flag (a test command that sets its own still applies). See docs/conventions/dist-tests.md."
                 type: string
                 required: false
                 default: "development"
@@ -194,15 +195,21 @@ jobs:
     # does only when its head commit is the bot's `chore: bump version`, which
     # the push run's commit-gate skips; any other head was already tested by
     # its push run, so running the full matrix again would only double the
-    # release's wait (CLDMV/.github#531). In-repo feature PRs never do. The
-    # pull_request payload doesn't carry the head commit's message, so this is
-    # a job (one API read) rather than an `if:` expression. A lookup failure
-    # fails safe: the run owns the status and tests the SHA.
+    # release's wait (CLDMV/.github#531). When no push run of this workflow
+    # exists for that head (GitHub never created the push event), the release
+    # PR's run owns it, so a close/reopen recovers. In-repo feature PRs never
+    # do. The pull_request payload doesn't carry the head commit's message, so
+    # this is a job (API reads) rather than an `if:` expression. A lookup
+    # failure fails safe: the run owns the status and tests the SHA.
     status-owner:
         name: 🧭 CI Status Owner
         runs-on: ${{ vars.RUNS_ON_DEFAULT != '' && vars.RUNS_ON_DEFAULT || ((github.repository_owner == 'CLDMV' && github.event.repository.private) && 'cldmv-runners' || 'ubuntu-latest') }}
         permissions:
             contents: read
+            # Lets a release PR's run see whether the push run on its head
+            # exists. Needed on private repos; without it those runs test the
+            # head again to be safe.
+            actions: read
         outputs:
             owns: ${{ steps.owner.outputs.owns }}
         steps:
@@ -216,9 +223,10 @@ jobs:
             pull-requests: write
         name: 🏗️ Continuous Integration
         # Runs when this run owns the head SHA's Required PR Check (see
-        # `status-owner`): every push, fork PRs, and release PRs whose head is
-        # the bot's `chore: bump version`. Other PRs skip; the push run on the
-        # head branch already ran CI and posted status to the SHA.
+        # `status-owner`): every push, fork PRs, release PRs whose head is the
+        # bot's `chore: bump version`, and release PRs whose head has no push
+        # run. Other PRs skip; the push run on the head branch already ran CI
+        # and posted status to the SHA.
         needs: status-owner
         if: needs.status-owner.outputs.owns == 'true'
         uses: CLDMV/.github/.github/workflows/workflow-ci.yml@v4
@@ -229,6 +237,12 @@ jobs:
             # lint/format, coverage). `required-check` below still posts a passing
             # ✅ Required PR Check. Leave it out (default true) for Node repos.
             # node_project: false
+            # Python tests, off by default. Set the command and a 🐍 Python Tests job
+            # runs it once on Linux, with or without `node_project: false`, and
+            # `required-check` below reports its result.
+            # python_test_command: "python3 -m unittest discover -s tests"
+            # python_version: "3.12" # default "3.x", the newest stable 3 release
+            # python_install_command: "python3 -m pip install -r requirements-dev.txt"
             # Globs that should NOT trigger the heavy CI matrix. When every changed
             # file matches one of these, `docs_only=true` flows out of the reusable
             # and `required-check` below posts a green Required PR Check without
@@ -240,8 +254,29 @@ jobs:
               *.md
               LICENSE
               .gitignore
+            # Paths whose changes skip the Build & Test matrix and run only the
+            # cheap legs (type check, lint/format) (#723). The reusable applies
+            # built-in defaults on its own — **.md, *.md, docs/**, LICENSE,
+            # .gitignore, tools/** and .github/** — so docs and tooling changes
+            # never run the test matrix. .github/workflows/** ALWAYS runs the
+            # tests; that rule is fixed in the paths gate and no input
+            # overrides it. Setting test_skip_default_paths REPLACES the whole
+            # default list; an explicit empty string turns the defaults off
+            # (do that if your docs or tools content IS covered by tests).
+            # Add repo-specific globs with test_skip_include_paths, and
+            # always-run files with test_skip_exclude_paths (it wins over both
+            # lists — e.g. carve a tested script out of the tools/** default).
+            # The repo Actions variables CLDMV_TEST_SKIP_INCLUDE_PATHS and
+            # CLDMV_TEST_SKIP_EXCLUDE_PATHS (multiline) do the same without
+            # editing this file.
+            # test_skip_include_paths: |
+            #     dist/**
+            #     coverage/**
+            # test_skip_exclude_paths: |
+            #     tools/dev/inspect-api-structure.mjs
             debug: ${{ github.event.inputs.debug == 'true' }}
             node_version: ${{ github.event.inputs.node_version || 'lts/*' }}
+            # Dev toolchain floor (package.json devEngines), not the package runtime floor (engines).
             min_node_version: ${{ github.event.inputs.min_node_version || '24.15.0' }}
             max_node_major: ${{ github.event.inputs.max_node_major || '' }} # blank ⇒ inherit the CLDMV/.github reusable default
             # LTS-only matrix (even majors: 20, 22, 24, …) on every event. Odd majors
@@ -251,24 +286,95 @@ jobs:
             # known toolchain gap ("Cannot find native binding") rather than a real
             # per-version regression. workflow_dispatch can still opt out (set false).
             lts_only_matrix: ${{ github.event.inputs.lts_only_matrix != 'false' }}
+            # max_parallel: 2 # Node matrix legs run at once (default 2, 0 = no cap); hosted slots are shared org-wide
+            # Extra OS build check, one job per runner label on the latest LTS Node, for builds that
+            # depend on the host platform. macOS runners are scarce; list only what you need.
+            # extra_build_os: '["macos-latest", "macos-15-intel"]'
+            # Umbrella workspace install (opt-in), for a repo whose `workspace:*` deps resolve only
+            # inside another repo's pnpm workspace (the CLDMV/electron apps). Every install in the run
+            # then checks out the umbrella and the listed members, puts this checkout at
+            # workspace_path, runs a frozen `pnpm install` from the umbrella's pnpm-lock.yaml and runs
+            # this repo's scripts from its own folder. Members: `owner/repo[@ref] [path]`, ref
+            # defaults to dev. See docs/conventions/package-manager.md (Umbrella workspace installs).
+            # workspace_repo: "CLDMV/electron"
+            # workspace_path: "claude-launcher"
+            # workspace_members: |
+            #     CLDMV/rummage
+            # workspace_install_env: |
+            #     ELECTRON_SKIP_BINARY_DOWNLOAD=1
             package_manager: ${{ github.event.inputs.package_manager || 'npm' }}
             test_command: "npm test" # Use defaults: NODE_ENV=development, NODE_OPTIONS=--conditions=development
             # test_command: "NODE_OPTIONS='--conditions=slothlet-dev' npm test"  # Override NODE_OPTIONS only
             # test_command: "NODE_ENV=test npm test"  # Override NODE_ENV only
             # test_command: "NODE_ENV=test NODE_OPTIONS='--conditions=slothlet-dev' npm test"  # Override both
             test_environment: ${{ github.event.inputs.test_environment || 'development' }} # Alternative to setting in test_command
+            # Run the tests against the built dist/ instead of src/ (opt-in): the build
+            # runs first, src/ is hidden for the test step and restored afterwards, and
+            # the run gets CLDMV_TEST_TARGET=dist with no NODE_ENV / --conditions, so
+            # the package resolves its published conditions. Left at the default here.
+            # See docs/conventions/dist-tests.md.
+            # test_target: "dist"
+            # dist_test_command: "npm run test:dist"  # Optional: a different command for the dist run
+            # Browser tests (opt-in): run once on the latest LTS Node in their own
+            # 🌐 Browser Tests job instead of in test_command on every matrix leg.
+            # A failure blocks the PR like a failed matrix leg. Leave unset to skip.
+            # browser_test_command: "npm run test:browser"
+            # browser_install_command: "npx playwright install --with-deps chromium-headless-shell"  # optional, runs before the build
+            # One 🌐 Browser Tests (<browser>) job per browser instead, with TEST_BROWSER
+            # set to its name, on PRs and pushes. A browser whose coverage leg runs on
+            # the same run gets no test leg.
+            # browser_test_browsers: '["chromium", "firefox", "webkit"]'
+            # Browser coverage legs (opt-in): one 🌐 Browser Coverage job per browser,
+            # on the coverage events only. The coverage job waits for them,
+            # downloads each leg's browser_coverage_path to ./coverage-browser-<browser>/
+            # and runs coverage_merge_command before reading the summary.
+            # browser_coverage_browsers: '["chromium", "firefox", "webkit"]'
+            # browser_coverage_install_command: "npx playwright install --with-deps $COVERAGE_BROWSER"
+            # browser_coverage_command: "npm run coverage:browser"  # COVERAGE_BROWSER is set; write to browser_coverage_path
+            # browser_coverage_path: "coverage-browser"
+            # browser_coverage_timeout_minutes: 60  # per leg; coverage waits for the legs
+            # coverage_merge_command: "npm run coverage:merge"
+            # The legs skip (a pass; coverage then runs as without them) when
+            # browser_coverage_command is empty or names a missing npm script,
+            # when coverage_merge_command is empty or missing, or when either
+            # switch below is on. The repo variable CLDMV_SKIP_BROWSER_COVERAGE=1
+            # does the same as this input.
+            # skip_browser_coverage: true
+            # Sharding (opt-in, for long suites; needs @cldmv/vitest-runner 2.2.0+):
+            # split each Node leg's tests and the coverage run across several
+            # jobs. Each shard runs its command with --shard=k/n
+            # --blobs-dir=shard-blobs appended (or fills in {shard} and
+            # {blobs_dir}; use those when the command doesn't end in the
+            # runner, e.g. a pipe, a wrapper or a subshell). A 🧩 Test Shards job per Node version fails on any
+            # failed or missing shard, and the coverage job merges the coverage
+            # shards (thresholds apply to the merged coverage only). Every
+            # shard is a hosted job, so mind the org-wide runner pool.
+            # test_shards: 4
+            # coverage_shards: 4
+            # shard_check_command: ""  # default: vitest-runner check shard-blobs
+            # shard_merge_command: "npx --no vitest-runner merge {blobs_dir} {browser_extra}"  # default: vitest-runner merge shard-blobs; {browser_extra} adds the browser legs that ran (then leave coverage_merge_command empty)
             # ── Lint & format (autofix gate) ──────────────────────────────────
-            # The lint-format job applies safe fixes (prettier --write, eslint --fix)
-            # and commits them back on internal branches; on fork PRs / integration
-            # branches it runs the check variants and fails with a fix hint. Every
-            # command uses `--if-present`, so a repo with no such script is a graceful
-            # no-op. Add the scripts to package.json to opt in; override a command for
-            # a monorepo-aware invocation; or set empty ("") to disable that phase.
+            # The lint-format job applies safe fixes (prettier --write, eslint
+            # --fix) and opens them as a pull request into the integration branch;
+            # on fork PRs / integration branches it runs the check variants and
+            # fails with a fix hint. Every command uses `--if-present`, so a repo
+            # with no such script is a graceful no-op. Add the scripts to
+            # package.json to opt in; override a command for a monorepo-aware
+            # invocation; or set empty ("") to disable that phase.
             format_command: ${{ github.event.inputs.format_command || 'npm run format --if-present' }}
             lint_fix_command: ${{ github.event.inputs.lint_fix_command || 'npm run lint:fix --if-present' }}
             lint_command: ${{ github.event.inputs.lint_command || 'npm run lint --if-present' }}
             format_check_command: ${{ github.event.inputs.format_check_command || 'npm run format:check --if-present' }}
             build_command: "npm run build:ci"
+            # Optional build cache around every build step (matrix legs, type check, coverage) (expensive output such as
+            # a compiled wasm module or a downloaded toolchain). The paths must be
+            # gitignored. No paths = no cache. See docs/conventions/build-cache.md.
+            # build_cache_paths: |
+            #     .cache/toolchains
+            #     .cache/build
+            # build_cache_key_files: |
+            #     src/c/**
+            #     scripts/build-wasm.mjs
             skip_performance_tests: false
             skip_matrix_tests: false
 
@@ -349,6 +455,7 @@ jobs:
         #   1. push events                                   (job needs CI run)
         #   2. fork PRs                                      (push doesn't cover forks)
         #   3. release PRs whose head is `chore: bump version` (commit-gate skips it on push)
+        #   4. release PRs whose head has no push run          (the push event never fired)
         # Push events own it even if `status-owner` failed, and a failed
         # `status-owner` on a PR claims the real name so the failure shows red
         # on the PR instead of hiding behind the no-op name.
@@ -375,6 +482,7 @@ jobs:
                   IS_MASTER_SYNC: ${{ needs.ci.outputs.is_master_sync }}
                   DOCS_ONLY: ${{ needs.ci.outputs.docs_only }}
                   NO_NODE: ${{ needs.ci.outputs.no_node }}
+                  TEST_SKIP: ${{ needs.ci.outputs.test_skip }}
                   CI_RESULT: ${{ needs.ci.result }}
               run: |
                 # In-repo PR whose head SHA the push run tested (a feature PR, or
@@ -392,10 +500,36 @@ jobs:
                   exit 1
                 fi
                 echo "ci.result=$CI_RESULT  docs_only=$DOCS_ONLY  is_master_sync=$IS_MASTER_SYNC  no_node=$NO_NODE"
+                # A failed run red-lights before any skip branch can
+                # green-light it: on a test-skipped change the cheap legs still
+                # run, and a failing type check or lint/format fails the
+                # reusable without failing its `ci` job — only the reusable's
+                # overall result (this value) carries it (#723).
+                if [ "$CI_RESULT" = "failure" ] || [ "$CI_RESULT" = "cancelled" ]; then
+                  echo "Reusable CI did not pass."
+                  exit 1
+                fi
                 # next/hotfixes was force-synced to master — head SHA matches the
                 # default branch, nothing new to test, green-light without running CI.
                 if [ "$IS_MASTER_SYNC" = "true" ]; then
                   echo "Branch tip matches master — Required PR Check passes without running CI."
+                  exit 0
+                fi
+                # Docs-only PR — the reusable skipped the heavy chain and exported
+                # docs_only=true. Checked before TEST_SKIP because an empty diff
+                # sets both, and the docs-only reason is the accurate one.
+                # Green-light Required PR Check so the ruleset doesn't block a
+                # docs change.
+                if [ "$DOCS_ONLY" = "true" ]; then
+                  echo "Docs-only change — Required PR Check passes without running CI."
+                  exit 0
+                fi
+                # Test-skip paths matched (#723) — the reusable skipped the
+                # Build & Test matrix and exported test_skip=true. The reusable
+                # also folds test_skip into no_node, so older mirrors that only
+                # read no_node pass too; this branch just names the reason.
+                if [ "$TEST_SKIP" = "true" ]; then
+                  echo "Test-skip paths matched — Required PR Check passes without running the test matrix (the type check ran unless it was skipped or node_project is false; lint/format runs on integration-branch pushes)."
                   exit 0
                 fi
                 # Repo has no Node project (`node_project: false`) — the reusable
@@ -404,19 +538,11 @@ jobs:
                   echo "No Node project (node_project: false) — Required PR Check passes without running the Node chain."
                   exit 0
                 fi
-                # Docs-only PR — the reusable skipped the heavy chain and exported
-                # docs_only=true. Green-light Required PR Check so the ruleset
-                # doesn't block a docs change.
-                if [ "$DOCS_ONLY" = "true" ]; then
-                  echo "Docs-only change — Required PR Check passes without running CI."
-                  exit 0
-                fi
+                # failure/cancelled already exited red above; what's left is
+                # success, 'skipped' or undefined.
                 if [ "$CI_RESULT" = "success" ]; then
                   echo "Reusable CI passed."
                   exit 0
-                elif [ "$CI_RESULT" = "failure" ] || [ "$CI_RESULT" = "cancelled" ]; then
-                  echo "Reusable CI did not pass."
-                  exit 1
                 else
                   # covers 'skipped' or undefined; force red to avoid silent green
                   echo "Reusable CI produced no pass/fail; treating as failure."

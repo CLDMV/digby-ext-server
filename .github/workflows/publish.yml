@@ -6,7 +6,7 @@
 #	@Email: <Shinrai@users.noreply.github.com>
 #	-----
 #	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
-#	@Last modified time: 2026-12-20T15:08:24-08:00 (1797808104)
+#	@Last modified time: 2026-12-25T13:17:51-08:00 (1798233471)
 #	-----
 #	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
 #
@@ -44,7 +44,7 @@ on:
                 required: false
                 default: "npm"
             test_environment:
-                description: "Environment for tests (affects NODE_ENV and NODE_OPTIONS --conditions flag)"
+                description: "Environment for tests in src mode (the default): sets NODE_ENV and the NODE_OPTIONS --conditions flag. No effect in dist mode (test_target: dist), where the action injects no NODE_ENV and no --conditions flag (a test command that sets its own still applies). See docs/conventions/dist-tests.md."
                 type: string
                 required: false
                 default: "development"
@@ -64,7 +64,7 @@ on:
                 required: false
                 default: false
             min_node_version:
-                description: "Minimum Node.js version for matrix testing (enables matrix when set; default: 24.15.0 — the package's devEngines runtime floor)"
+                description: "Minimum Node.js version for matrix testing (enables matrix when set; default: 24.15.0, the dev toolchain floor; keep it equal to package.json devEngines, not engines)"
                 type: string
                 required: false
                 default: "24.15.0"
@@ -108,6 +108,7 @@ jobs:
             publish_to_github_packages: ${{ github.event.inputs.publish_to_github_packages == 'true' }}
             publish_command: ""
             github_packages_publish_command: ""
+            # Dev toolchain floor (package.json devEngines), not the package runtime floor (engines).
             min_node_version: ${{ github.event.inputs.min_node_version || '24.15.0' }}
             max_node_major: ${{ github.event.inputs.max_node_major || '' }} # blank ⇒ inherit the CLDMV/.github reusable default
             test_command: "npm test" # Use defaults: NODE_ENV=development, NODE_OPTIONS=--conditions=development
@@ -115,7 +116,27 @@ jobs:
             # test_command: "NODE_ENV=test npm test"  # Override NODE_ENV only
             # test_command: "NODE_ENV=test NODE_OPTIONS='--conditions=slothlet-dev' npm test"  # Override both
             test_environment: ${{ github.event.inputs.test_environment || 'development' }} # Alternative to setting in test_command
+            # Run the tests against the built dist/ instead of src/ (opt-in): the build
+            # runs first, src/ is hidden for the test step and restored afterwards, and
+            # the run gets CLDMV_TEST_TARGET=dist with no NODE_ENV / --conditions, so
+            # the package resolves its published conditions. Left at the default here.
+            # See docs/conventions/dist-tests.md.
+            # test_target: "dist"
+            # dist_test_command: "npm run test:dist"  # Optional: a different command for the dist run
             build_command: "npm run build:ci"
+            # Optional build cache around the build-and-test and publish builds (expensive
+            # output such as a compiled wasm module or a downloaded toolchain). The paths
+            # must be gitignored. No paths = no cache. Use the same values as ci.yml.
+            # See docs/conventions/build-cache.md.
+            # build_cache_paths: |
+            #     .cache/toolchains
+            #     .cache/build
+            # build_cache_key_files: |
+            #     src/c/**
+            #     scripts/build-wasm.mjs
+            # Config/infra repo with no Node project: skip build-and-test and still cut the
+            # tag + GitHub Release. Pair with publish_to_npm: false and release_source_only: true.
+            # node_project: false # default true
             # --- Satellite packages (optional) ----------------------------------------
             # Publish extra packages carved from this build's output (e.g. locale JSON,
             # generated types) at the SAME version/commit as the core, each with its own
@@ -144,3 +165,33 @@ jobs:
             TAGGER_EMAIL: ${{ secrets.CLDMV_BOT_EMAIL }}
             GPG_PRIVATE_KEY: ${{ secrets.CLDMV_BOT_GPG_PRIVATE_KEY }}
             GPG_PASSPHRASE: ${{ secrets.CLDMV_BOT_GPG_PASSPHRASE }}
+
+    # Build provenance for the release, a standard part of this template. In a
+    # repo that publishes to npm it finds npm's own proof for each package (made
+    # by `npm publish --provenance`) and signs nothing for it; the file for that
+    # proof is attached by security/provenance.yml, so an npm repo without that
+    # caller gets no file on the release for those packages. In a repo that
+    # doesn't publish to npm (or for a package npm has no proof for) it signs the
+    # tarballs publish-package handed over and attaches the result as
+    # <tarball>.intoto.jsonl. It also looks at what the release already carries,
+    # so a package never gets two proofs, on a re-run either. A private repo
+    # skips the job. A failing step inside doesn't fail the run; a problem shows
+    # as a warning and a job summary saying what is missing. A lost runner or a
+    # job timeout still can. Needs reusable-attest.yml to exist at @v4. See
+    # examples/guides/WORKFLOW-SETUP-GUIDE.md.
+    provenance:
+        needs: publish-package
+        # !cancelled() lets it run after a publish that partly failed (the core
+        # package published, a satellite did not): what was published still gets
+        # signed. A skipped publish-package has nothing to sign.
+        if: ${{ !cancelled() && needs.publish-package.result != 'skipped' && github.event.repository.visibility == 'public' && github.event.inputs.dry_run != 'true' }}
+        permissions:
+            id-token: write # signing identity
+            attestations: write # store the signed provenance on GitHub
+            contents: write # attach it to the release
+        uses: CLDMV/.github/.github/workflows/reusable-attest.yml@v4
+        with:
+            version: ${{ needs.publish-package.outputs.version }}
+            publish_to_npm: ${{ needs.publish-package.outputs.npm-enabled }}
+            dry_run: ${{ github.event.inputs.dry_run == 'true' }}
+            is_prerelease: false

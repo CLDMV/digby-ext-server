@@ -6,7 +6,7 @@
 #	@Email: <Shinrai@users.noreply.github.com>
 #	-----
 #	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
-#	@Last modified time: 2026-12-20T15:08:24-08:00 (1797808104)
+#	@Last modified time: 2026-12-25T13:17:51-08:00 (1798233471)
 #	-----
 #	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
 #
@@ -33,8 +33,18 @@
 #     master). Per-branch ruleset allowed_merge_methods picks the method.
 #   - security toggles: dependabot alerts + security updates, secret
 #     scanning + push protection, private vulnerability reporting
-#   - rulesets: replaces the three rulesets (Protect Master/Next/Hotfixes)
+#   - rulesets: replaces the four rulesets (Protect Master/Next/Hotfixes, Branch Naming)
 #     with the org canonical defaults
+#   - the repo's `branch-model` org custom property, set to `branch_model`
+#     (default `v4`; pass `dev-trunk` for a dev-trunk onboarding). Needs
+#     the App's organization "Custom properties" permission and the
+#     property defined on the org; without either the run warns and carries
+#     on.
+#
+# Repos whose `branch-model` is `legacy`, `custom` or `fork` are skipped
+# entirely (they run their own flow — a fork tracks its upstream's — which
+# these rulesets and settings would break). Set `force` to bootstrap one
+# anyway.
 #
 # What is NOT applied (GitHub doesn't expose it via REST / GraphQL / gh CLI
 # — confirmed against community/community#188598; the bootstrap surfaces
@@ -83,6 +93,22 @@ on:
                 description: "Override for the variables-phase GHAS config (scan/skip lists): inline JSON or a workspace path. Empty = the data/code-scanning-skips.json bundled in CLDMV/.github — third-party orgs supply their own here."
                 required: false
                 default: ""
+            branch_model:
+                description: "Recorded in the repo's `branch-model` org custom property: v4 = next/hotfixes flow, dev-trunk = work on dev, legacy / custom = own flow, fork = a fork of an upstream repo (bootstrap skips legacy / custom / fork unless forced — v4 rulesets on a fork would be wrong), none = no release flow. `fork` is not a choice here — it is set through the org custom property or the backfill, not this dropdown."
+                type: choice
+                required: false
+                default: "v4"
+                options:
+                    - "v4"
+                    - "dev-trunk"
+                    - "legacy"
+                    - "custom"
+                    - "none"
+            force:
+                description: "Bootstrap even when the repo's branch-model is legacy, custom or fork. Those repos run their own flow (a fork tracks its upstream's), which the v4 rulesets and settings would break."
+                type: boolean
+                required: false
+                default: false
 
 permissions:
     contents: read
@@ -101,6 +127,13 @@ jobs:
               with:
                   client_id: ${{ secrets.CLDMV_BOT_APP_CLIENT_ID }}
                   private_key: ${{ secrets.CLDMV_BOT_APP_PRIVATE_KEY }}
+                  repositories: ${{ github.repository }}
+                  # Full-permissions mode scoped by the repository list alone:
+                  # repo Actions variables need the repository Variables
+                  # permission, which create-github-app-token cannot request —
+                  # fine-grained mode would silently skip the variables phase on
+                  # private repos and code scanning would lose its skip flags.
+                  # The org custom-property step warns and continues on 403.
               env:
                   BOT_APP_CLIENT_ID: ${{ secrets.CLDMV_BOT_APP_CLIENT_ID }}
                   BOT_APP_PRIVATE_KEY: ${{ secrets.CLDMV_BOT_APP_PRIVATE_KEY }}
@@ -115,3 +148,5 @@ jobs:
                   code_security: ${{ github.event.inputs.code_security }}
                   secret_protection: ${{ github.event.inputs.secret_protection }}
                   code_scanning_config: ${{ github.event.inputs.code_scanning_config }}
+                  branch_model: ${{ github.event.inputs.branch_model }}
+                  force: ${{ github.event.inputs.force }}
