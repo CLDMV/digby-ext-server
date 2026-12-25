@@ -16,7 +16,7 @@
 /**
  * @fileoverview Rows 7.26 to 7.45 of the query engine (CLDMV/digby#13, slice S7b) as data: names that must not be denied, DS, private
  * and held zones, and what a resolver is told about our zones. Each row is `{ title, run, expect, timeout }`. Rows 7.40 and 7.41, and
- * the switched-off cases of 7.35, wait for decision 1.
+ * the switched-off cases of 7.35, are in `s7d-off-rows.mjs`.
  */
 
 import { OUT_SAME, asks, down, edns, env, follow, hosted, lan, once, out, reject, settle, short, sides, soaOf, values } from "../helpers/s7b-env.mjs";

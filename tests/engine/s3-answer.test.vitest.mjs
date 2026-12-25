@@ -14,7 +14,7 @@
  */
 /**
  * @fileoverview The whole authoritative answer (CLDMV/digby#13 slice S3): rows 3.19 to 3.22, 3.25, 3.26, 3.28, 3.33, 3.34, 3.41, 3.42,
- * 3.55, 3.56, 3.59, 3.62 and 3.65. What a disabled zone answers waits for decision 1, so no row here has one.
+ * 3.55, 3.56, 3.59, 3.62 and 3.65. What a switched-off zone answers is in `s7d-off.test.vitest.mjs`.
  */
 
 import { describe, expect, it } from "vitest";

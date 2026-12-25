@@ -16,7 +16,7 @@
 /**
  * @fileoverview Rows 7.46 to 7.58 of the query engine (CLDMV/digby#13, slice S7b) as data: what changes while a question waits, what
  * an answer learnt through one of our zones is worth afterwards, and the bounds. Each row is `{ title, run, expect, timeout }`. Row
- * 7.50 came with S7a, and row 7.56 has a file of its own. The switched-off zone of rows 7.52, 7.53 and 7.57 waits for decision 1.
+ * 7.50 came with S7a, and row 7.56 has a file of its own. The switched-off zone of rows 7.52, 7.53 and 7.57 is in `s7d-off-rows.mjs`.
  */
 
 import { LANC, OUT, OUT_SAME, asks, classifyBy, down, env, follow, hosted, lan, once, out, reject, settle, short, sides, wire } from "../helpers/s7b-env.mjs";

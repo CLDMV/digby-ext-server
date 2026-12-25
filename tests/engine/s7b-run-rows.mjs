@@ -16,7 +16,7 @@
 /**
  * @fileoverview Rows 7.1 to 7.25 of the query engine (CLDMV/digby#13, slice S7b) as data: what a question gets that leaves the zones,
  * waits for a resolver, and runs again from the top. Each row is `{ title, run, expect, timeout }`. Row 7.12 doesn't exist and row
- * 7.17 is about a switched-off zone, which waits for decision 1.
+ * 7.17 is about a switched-off zone: `s7d-off-rows.mjs`.
  */
 
 import { OUT_SAME, asks, down, edns, env, follow, hosted, lan, once, out, reject, settle, short, sides, soaOf, wire } from "../helpers/s7b-env.mjs";

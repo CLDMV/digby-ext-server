@@ -15,7 +15,7 @@
 
 /**
  * @fileoverview Row 7.60 of CLDMV/digby#13, slice S7a, the table itself: one table from extended error code to text, `extended.mjs`
- * (design section 5), and the words `answer.mjs` and `zone.mjs` take from it. The rows that send each code through the engine are in
+ * (design section 5), and the words `answer.mjs` takes from it. The rows that send each code through the engine are in
  * `s7a-keeps.test.vitest.mjs`. The stale cases of 7.60 (a stale NXDOMAIN sent as such, cut at a hosted name and changed to NODATA, a
  * stale CNAME into a hosted zone's NXDOMAIN) need stale answers from the misses and wait for S7b.
  */
@@ -24,7 +24,6 @@ import { describe, expect, it } from "vitest";
 import { answer, settle } from "../../src/lib/engine/answer.mjs";
 import { T, client, hosted, indexOf, options } from "../helpers/s3-zones.mjs";
 import { EXTENDED_TEXT, extended, extendedText } from "../../src/lib/engine/extended.mjs";
-import { disabledAnswer } from "../../src/lib/engine/zone.mjs";
 
 const TABLE = { 3: "Stale Answer", 6: "DNSSEC Bogus", 14: "Not Ready", 19: "Stale NXDOMAIN Answer", 22: "No Reachable Authority", 23: "Network Error" };
 
@@ -36,10 +35,6 @@ describe("7.60 the table from extended error code to text", () => {
 		for (const code of [0, 99, Number.NaN, "toString", "constructor"]) expect(extendedText(code)).toBeNull();
 		expect(extended(3)).toEqual({ code: 3, text: "Stale Answer" });
 		expect(extended(3)).not.toBe(extended(3));
-	});
-
-	it("answer.mjs and zone.mjs give the words they gave before", () => {
-		expect(disabledAnswer()).toEqual({ rcode: 2, error: { code: 14, text: "Not Ready" } });
 	});
 
 

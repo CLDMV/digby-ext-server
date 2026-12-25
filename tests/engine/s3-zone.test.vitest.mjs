@@ -14,8 +14,7 @@
  */
 /**
  * @fileoverview Zone choice, `stops` and `address` (CLDMV/digby#13 slice S3, DESIGN 3.3, 6.2 and 21.3): findZone, rows 3.27, 3.35, 3.40,
- * 3.60, 3.61 and 3.69. Disabled zones are tested only as far as `findZone` returning them as a kind of their own: what such a zone
- * answers waits for decision 1.
+ * 3.60, 3.61 and 3.69. What a switched-off zone answers is in `s7d-off.test.vitest.mjs`.
  */
 
 import { describe, expect, it } from "vitest";
@@ -47,11 +46,8 @@ describe("findZone: the closest zone a client may see", () => {
 		const all = indexOf([hosted("example.com.", {}), routed("fwd.example.org.", "forward"), routed("stub.example.org.", "stub")], { failed: [{ zone: "bad.example.net.", hidden: false }] });
 		expect(["example.com.", "fwd.example.org.", "stub.example.org.", "bad.example.net."].map((name) => kindOf(findZone(all, name, { lan: true })))).toEqual(["primary", "forward", "stub", "failed"]);
 	});
-	it("returns a disabled zone as its own kind to a client that may see it", () => {
+	it("goes on past a disabled zone that is hidden from a client outside", () => {
 		const all = indexOf([hosted("example.com.", {})], { disabled: [{ zone: "off.example.com.", hidden: false }, { zone: "private.example.com.", hidden: true }] });
-		expect(kindOf(findZone(all, "x.off.example.com.", { lan: true }))).toBe("disabled");
-		expect(kindOf(findZone(all, "x.off.example.com.", { lan: false }))).toBe("disabled");
-		expect(kindOf(findZone(all, "x.private.example.com.", { lan: true }))).toBe("disabled");
 		expect(key(findZone(all, "x.private.example.com.", { lan: false }))).toBe("example.com.");
 	});
 	it("looks at no more suffixes than the deepest zone has labels", () => {
@@ -85,7 +81,6 @@ describe("3.35 stops: the first line of its table that fits", () => {
 	it("6. another forward zone is true", () => expect(go(index, "a.other.example.org.", { route: { kind: "forward", id: "x", zone: "fwd.example.org." } })).toBe(true));
 	it("6. a failed zone is true", () => expect(go(index, "a.bad.example.net.")).toBe(true));
 	it("6. a held zone is true", () => expect(go(held, "a.held.example.net.")).toBe(true));
-	it("6. a disabled zone is true", () => expect(go(index, "a.off.example.net.")).toBe(true));
 	it("a route copied through JSON says the same", () => {
 		for (const route of [delegation, { kind: "forward", id: "x", zone: "fwd.example.org." }, null]) {
 			for (const name of ["x.sub.example.com.", "a.fwd.example.org.", "www.example.com."]) expect(go(index, name, { route: route && JSON.parse(JSON.stringify(route)) })).toBe(go(index, name, { route }));
