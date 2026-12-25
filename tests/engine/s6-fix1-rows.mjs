@@ -70,7 +70,7 @@ row("6.11 the SERVFAIL of a failed call is not limited for an internal client, a
 		const env = await makeEnv({ misses: held.misses, views });
 		const t = env.udp();
 		for (let i = 0; i < 100; i++) t.raw(bytesOf({ id: i, name: "example.org.", edns: edns() }), { address, port: 5 });
-		// each query is made to start again 4 times: a new zones object with a higher strict counter each time
+		// the zones change 4 times while the queries wait, a higher strict counter each time; the SERVFAIL comes when a call fails
 		for (let strict = 1; strict <= 4; strict++) {
 			env.snap.zones = { ...env.snap.zones, strict };
 			held.release();
