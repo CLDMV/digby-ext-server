@@ -22,7 +22,7 @@ import { describe, expect, it } from "vitest";
 
 import { hosted, lan, settle, short, soaOf } from "../helpers/s7b-env.mjs";
 import { alias, host, indexOf, part, recA, recCname } from "../helpers/s3-zones.mjs";
-import { make, NAME } from "../helpers/x6-env.mjs";
+import { lives, make, NAME } from "../helpers/x6-env.mjs";
 
 /** Fill at 0, then ask at 10, 20 and 95 s: the third use in the last tenth of a life of 100 s. */
 async function due(more = {}) {
