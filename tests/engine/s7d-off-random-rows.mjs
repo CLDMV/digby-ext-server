@@ -17,7 +17,8 @@
  * @fileoverview Row D13 of slice S7d (CLDMV/digby#13): random layouts with switched-off zones at any depth, and a push while questions
  * wait. Outside the LAN a private zone gives the same octets switched off as on; every reply says what it would without the switched-off
  * zones, TTLs aside; and every TTL is that reply's, or 60 where section 6.10 limits it. The table of 6.10 is written out here a second
- * time. No reserved name is in it: rows D7 and D8 have those.
+ * time. No reserved name is in it: rows D7 and D8 have those. The first layout and its first question are fixed, so that no seed is
+ * without a private switched-off zone that is asked about and that a public name server is named in.
  */
 
 import { env, follow, hosted, lan, out, soaOf, text, wire } from "../helpers/s7b-env.mjs";
@@ -43,6 +44,11 @@ function layout(random) {
 	if (random() < 0.2) zones["."] = { type: "forward", hidden: false, off: random() < 0.5, to: 0 };
 	return zones;
 }
+
+/** The first layout of every seed: nothing but one private zone that is off. */
+const FIRST = Object.freeze({ ...Object.fromEntries(APEXES.map((apex) => [apex, { type: "absent", hidden: false, off: false, to: 0 }])), "lan.example.com.": { type: "hosted", hidden: true, off: true, to: 0 } });
+/** Its first question. The server that {@link answers} asks about for this name is `ns.lan.example.com.`, in that zone. */
+const FIRST_QUESTION = Object.freeze({ name: "www.lan.example.com.", type: T.A });
 
 function snapshot(name, z) {
 	if (z.type === "forward") return routed(name, "forward", { hidden: z.hidden });
@@ -140,10 +146,10 @@ for (const seed of [11, 23, 47, 89]) {
 			let mattered = 0;
 			let replies = 0;
 			for (let n = 0; n < LAYOUTS; n++) {
-				const one = layout(random);
-				const two = { ...one, [pick(APEXES)]: roll(random), [pick(APEXES)]: roll(random) };
+				const one = n === 0 ? FIRST : layout(random);
+				const two = n === 0 ? FIRST : { ...one, [pick(APEXES)]: roll(random), [pick(APEXES)]: roll(random) };
 				layouts.add(JSON.stringify([one, two]));
-				const questions = Array.from({ length: QUESTIONS }, () => ({ name: pick(NAMES), type: random() < 0.25 ? T.DS : T.A }));
+				const questions = Array.from({ length: QUESTIONS }, (_, i) => (n === 0 && i === 0 ? FIRST_QUESTION : { name: pick(NAMES), type: random() < 0.25 ? T.DS : T.A }));
 				for (const question of questions) asked.add(`${question.name} ${question.type}`);
 				for (const [who, isLan, source] of [["lan", true, lan()], ["out", false, out()]]) {
 					const at = `layout ${n} ${who}`;

@@ -89,10 +89,12 @@ function leadsOut(zone, name) {
  * DS at a zone's own name belongs to the parent's side: the caller handles that (section 6.9), this finds the zone at the name.
  * @param {object} index
  * @param {string} name - folded
- * @param {{ lan: boolean, builtin?: boolean }} options - `builtin: false` passes the built-in zones over, for a search for stored ones
+ * @param {{ lan: boolean, builtin?: boolean, asks?: boolean }} options - `builtin: false` passes the built-in zones over, for a search
+ * for stored ones. `asks: false`: the name is only looked up in the zone's own records and sent to nobody, so it doesn't matter where
+ * the zone would lead
  * @returns {object|null} a prepared zone (a built-in one has `builtin: true`), or null
  */
-export function findZone(index, name, { lan, builtin = true }) {
+export function findZone(index, name, { lan, builtin = true, asks = true }) {
 	const starts = suffixes(name);
 	const zones = index.zones;
 	const disabled = index.disabled.at;
@@ -103,7 +105,7 @@ export function findZone(index, name, { lan, builtin = true }) {
 		const candidate = i === 0 ? name : name.slice(starts[i]);
 		const zone = zones.get(candidate);
 		if (zone !== undefined && visible(zone, lan)) {
-			const own = off && builtin ? builtinZone(name) : null;
+			const own = off && builtin && asks ? builtinZone(name) : null;
 			return own !== null && leadsOut(zone, name) ? own : zone;
 		}
 		if (hasDisabled && !off) off = seen(disabled.get(candidate), lan);
@@ -274,14 +276,15 @@ const namesNoServer = (zone) => zone.closed !== null || zone.builtin === true;
 /**
  * The addresses of a name server's host name for this client, looked up as an ordinary A and AAAA question in the zones it may see: a
  * hosted zone, a wildcard and `stripped` included, glue at or below a cut first (RFC 1034 section 4.3.2 step 3b: "whatever addresses are
- * available"). A name in a held, failed, built-in, forward or stub zone has none here.
+ * available"). A name in a held, failed, built-in, forward or stub zone has none here. Glue counts for a name in a switched-off zone
+ * too, as if that zone weren't there: it is our own record, and using it sends the name to nobody.
  * @param {object} index
  * @param {{ view: string, isLan: boolean }} client
  * @param {string} target - folded
  * @returns {string[]}
  */
 function serverAddresses(index, client, target) {
-	const zone = findZone(index, target, { lan: client.isLan });
+	const zone = findZone(index, target, { lan: client.isLan, asks: false });
 	if (zone === null || namesNoServer(zone) || heldFor(zone, client)) return [];
 	const kind = zone.snapshot.kind;
 	if (!isHosted(kind)) return [];

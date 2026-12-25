@@ -539,6 +539,11 @@ row(
 				address: address(index, client(), target, used)
 			};
 		}
+		// a delegation outside the switched-off zone whose server is named inside it keeps its glue
+		const NS = "ns.x.sub.home.arpa.";
+		const served = await env({ index: off([hosted("home.arpa.", { "sub.home.arpa.": cut(NS), [NS]: glue(rr(T.A, 3600, { address: "10.0.10.53" })) })], ["x.sub.home.arpa."]) });
+		const reply = await get(served, ask("h.sub.home.arpa."));
+		result.server = { answers: reply.answers, asked: served.asked(), servers: served.calls.map((call) => call.options.route?.servers) };
 		return result;
 	},
 	(() => {
@@ -548,7 +553,11 @@ row(
 			stops: true,
 			address: { addresses: [] }
 		});
-		return { forwarded: each("a.home.arpa.", "x.lab.home.arpa.", "home.arpa."), delegated: each("h.sub.home.arpa.", "y.x.sub.home.arpa.", "sub.home.arpa.") };
+		return {
+			forwarded: each("a.home.arpa.", "x.lab.home.arpa.", "home.arpa."),
+			delegated: each("h.sub.home.arpa.", "y.x.sub.home.arpa.", "sub.home.arpa."),
+			server: { answers: ["h.sub.home.arpa. 300 A 203.0.113.7"], asked: ["h.sub.home.arpa.@sub.home.arpa."], servers: [[{ name: "ns.x.sub.home.arpa.", addresses: ["10.0.10.53"] }]] }
+		};
 	})()
 );
 
