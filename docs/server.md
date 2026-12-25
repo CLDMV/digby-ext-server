@@ -125,7 +125,7 @@ The engine answers over four transports. What differs between them is one table,
 
 The engine takes all four; nothing listens for `tls` or `https` yet.
 
-**Padding.** A question over `tls` or `https` that carries the padding option (RFC 7830) gets a reply padded to the next multiple of 468 octets (RFC 8467 section 4.1), at most 65,535. The UDP size in the question's OPT record doesn't cap it. Over UDP and plain TCP the option is ignored.
+**Padding.** A question over `tls` or `https` that carries the padding option (RFC 7830) gets a reply padded to the next multiple of 468 octets (RFC 8467 section 4.1), at most 65,535. The UDP size in the question's OPT record doesn't cap it: RFC 7830 section 4 says it does, but that size is about UDP. Over UDP and plain TCP the option is ignored. These replies stay unpadded: those to a question without the option, those without an OPT record (the message couldn't be read, it wasn't a query, or the engine failed on it), and those of 65,532 octets and more.
 
 ## When you change a zone
 

@@ -329,8 +329,9 @@ export function createReply({ wire, stats }) {
 	 * the next multiple of 468 that has room for the option's own head, or 65,535 where that multiple is more. With less room
 	 * than the head left, the reply is given back as it is.
 	 *
-	 * The size the client names in its OPT record doesn't cap this, although RFC 7830 section 4 says it should: that size is
-	 * about UDP (RFC 6891 section 6.2.3; RFC 8484 section 6 for DoH), and only encrypted transports are padded.
+	 * The size the client names in its OPT record doesn't cap this, although RFC 7830 section 4 says a padded message MUST NOT
+	 * exceed it. That size is the largest UDP payload the client can take (RFC 6891 section 6.2.3), and only TLS and HTTPS are
+	 * padded, where a reply without padding may be longer too. For DoH, RFC 8484 section 6 says the size MUST be ignored.
 	 * @param {Uint8Array} bytes - a finished reply; not written to
 	 * @param {Uint8Array} tail - its OPT record, which stands at the very end of `bytes`
 	 * @returns {Uint8Array}
