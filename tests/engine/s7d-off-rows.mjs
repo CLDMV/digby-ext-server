@@ -92,10 +92,14 @@ row(
 			]
 		});
 		const net = indexOf([hosted("held.example.net.", {})], { disabled: [{ zone: "off.example.net.", hidden: false }] });
+		const kindAt = (name, isLan) => {
+			const found = findZone(all, name, { lan: isLan });
+			return found === null ? null : kindOf(found);
+		};
 		const deleted = [
-			kindOf(findZone(all, "x.off.example.com.", { lan: true })),
-			kindOf(findZone(all, "x.off.example.com.", { lan: false })),
-			kindOf(findZone(all, "x.private.example.com.", { lan: true })),
+			kindAt("x.off.example.com.", true),
+			kindAt("x.off.example.com.", false),
+			kindAt("x.private.example.com.", true),
 			stops(net, "a.off.example.net.", { lan: true, route: null, type: T.A })
 		];
 		return { different, codes: [...codes], below, deleted };
@@ -156,7 +160,7 @@ row(
 				seen.referral = [referral.authorities, referral.additionals];
 				seen.ds = three(await get(api, ask("z.mid.example.org.", { type: T.DS })));
 				await get(api, ask("gone.example.com."));
-				seen.minimum = wire.decode(api.channel.sent[api.channel.sent.length - 1].bytes).authorities[0].data.minimum;
+				seen.minimum = wire.decode(api.channel.sent[api.channel.sent.length - 1].bytes).authorities[0]?.data.minimum;
 				return seen;
 			};
 			const offSeen = await run();
