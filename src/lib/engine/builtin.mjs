@@ -16,7 +16,8 @@
 /**
  * @fileoverview The built-in zones (CLDMV/digby#72): names that must not be asked in public are answered here. There is one for each
  * name of `reserved.mjs`, the only list, made once, in the shape a pushed zone is prepared in, with `builtin: true` and `denied`.
- * `findZone` finds one when no stored zone but `.` covers the name. Every TTL is 60, so that a zone made later is seen within a minute.
+ * `findZone` finds one when no stored zone but `.` covers the name, and also when a switched-off zone stands between the name and a
+ * zone that would send it away. Every TTL is 60, so that a zone made later is seen within a minute.
  *
  * A zone holds a SOA and an NS with its own name (RFC 6303 section 3). `localhost.` and the names below it have the loopback
  * addresses (RFC 6761 section 6.3). Below `resolver.arpa.` every name is there and has nothing (RFC 9462 section 6.4). The `denied`

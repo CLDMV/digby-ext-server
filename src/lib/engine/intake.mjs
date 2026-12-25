@@ -176,8 +176,8 @@ function mark(map, name, hidden, self) {
 }
 
 /**
- * Count a disabled zone. This is where decision 1 (section 15) is made: under option (a) a disabled zone is absent from `zones` and
- * `above` and only counted here, in `disabled`. Under (b) or (c) the zones that must not be ignored would go into `zones` from here.
+ * Count a disabled zone. It is answered as if it weren't there (CLDMV/digby#13, section 6.10), so it goes into neither `zones` nor
+ * `above`: only its name is kept, in `disabled`, for the 60-second limit and the reserved names.
  * @param {object} index
  * @param {string} key
  * @param {boolean} hidden

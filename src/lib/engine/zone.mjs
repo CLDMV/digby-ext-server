@@ -19,10 +19,12 @@
  * no more labels than the deepest zone, so it grows with that depth and never with the number of zones. When no zone but the root is
  * found there, the built-in zones are asked, which costs one lookup more for an ordinary name. `stops` and `address` are built on it and take the
  * index they were made from, so what they say can't change under a query (clause 6 of the review of section 21).
+ *
+ * A switched-off zone is answered as if it weren't there (section 6.10): no search returns it. Every search for stored zones, the
+ * switched-off ones included, is in this file: `findZone`, `hiddenAt` and `insideDisabled`.
  */
 
 import { builtinZone } from "./builtin.mjs";
-import { extended } from "./extended.mjs";
 import { isHosted } from "./intake.mjs";
 import { fold, suffixes } from "./names.mjs";
 import { TYPE_A, TYPE_AAAA, TYPE_CNAME, TYPE_DS, TYPE_NS, lookup, nodesFor, rrsetOf } from "./lookup.mjs";
@@ -48,56 +50,111 @@ function depthOf(index) {
 }
 
 /**
- * A disabled zone as its own kind of found zone. The shape is the prepared zone's, with `closed: "disabled"` (section 4.3 names it for
- * decision 1 (b) and (c)), so that what a disabled zone answers is decided in one place only ({@link disabledAnswer}).
- * @param {string} key
- * @param {"all"|"lan"} value
- * @returns {object}
+ * Whether a client may see what a mark of the index stands for. The marks are those of `above` and of `disabled`: "all" for every
+ * client, "lan" for one on the LAN only.
+ * @param {"all"|"lan"|undefined} mark - undefined: nothing is there
+ * @param {boolean} lan
+ * @returns {boolean}
  */
-function disabledZone(key, value) {
-	return Object.freeze({ key, snapshot: null, closed: "disabled", held: null, hidden: value === "lan", soa: null, negative: null, route: null });
+export const seen = (mark, lan) => mark !== undefined && (lan || mark === "all");
+
+/**
+ * Whether a question for a name could leave through the zone found for it: a forward or stub zone, or a hosted one that delegates
+ * the name or a name on the way to it, in any of its variants. Nothing leaves through a failed one.
+ * @param {object} zone - the closest zone at or above the name
+ * @param {string} name - folded
+ * @returns {boolean}
+ */
+function leadsOut(zone, name) {
+	if (zone.closed !== null) return false;
+	if (!isHosted(zone.snapshot.kind)) return true;
+	return Object.values(zone.snapshot.variants).some((variant) => lookup(zone, variant.nodes, name, TYPE_A).kind === "cut");
 }
 
 /**
  * The closest zone a client may see that is at or above a name, or null. The suffixes go from the longest to the shortest and those
  * with more labels than the deepest zone are skipped. Then comes the built-in zone of a reserved name (`builtin.mjs`), and the root
  * last, so that a stored forward zone for `.` works and never takes a reserved name outside. A hidden
- * zone is skipped for a client outside the LAN: it is absent, and the search goes on. A disabled zone is found as its own kind.
+ * zone is skipped for a client outside the LAN: it is absent, and the search goes on. A switched-off zone is passed over for
+ * everybody. Only a reserved name notices one that the client may see: where the next zone would lead out, the built-in zone
+ * answers instead, so that switching a zone off never sends such a name away.
  * DS at a zone's own name belongs to the parent's side: the caller handles that (section 6.9), this finds the zone at the name.
  * @param {object} index
  * @param {string} name - folded
  * @param {{ lan: boolean, builtin?: boolean }} options - `builtin: false` passes the built-in zones over, for a search for stored ones
- * @returns {object|null} a prepared zone (a built-in one has `builtin: true`), a disabled zone ({@link kindOf} says which), or null
+ * @returns {object|null} a prepared zone (a built-in one has `builtin: true`), or null
  */
 export function findZone(index, name, { lan, builtin = true }) {
 	const starts = suffixes(name);
 	const zones = index.zones;
 	const disabled = index.disabled.at;
 	const hasDisabled = disabled.size > 0;
+	// a switched-off zone this client may see was passed on the way
+	let off = false;
 	for (let i = Math.max(0, starts.length - depthOf(index)); i < starts.length; i++) {
 		const candidate = i === 0 ? name : name.slice(starts[i]);
 		const zone = zones.get(candidate);
-		if (zone !== undefined && (lan || !zone.hidden)) return zone;
-		if (hasDisabled) {
-			const value = disabled.get(candidate);
-			if (value !== undefined && (lan || value === "all")) return disabledZone(candidate, value);
+		if (zone !== undefined && (lan || !zone.hidden)) {
+			const own = off && builtin ? builtinZone(name) : null;
+			return own !== null && leadsOut(zone, name) ? own : zone;
 		}
+		if (hasDisabled && !off) off = seen(disabled.get(candidate), lan);
 	}
 	const own = builtin ? builtinZone(name) : null;
 	if (own !== null) return own;
 	const root = zones.get(".");
 	if (root !== undefined && (lan || !root.hidden)) return root;
-	if (hasDisabled) {
-		const value = disabled.get(".");
-		if (value !== undefined && (lan || value === "all")) return disabledZone(".", value);
+	return null;
+}
+
+/**
+ * The closest stored zone at or above a name among those that count, the enabled and the switched-off ones together, the root last.
+ * @param {object} index
+ * @param {string} name - folded
+ * @param {(zone: object) => boolean} enabled - whether an enabled zone counts
+ * @param {(mark: "all"|"lan"|undefined) => boolean} off - whether a switched-off zone with this mark counts
+ * @returns {object|"all"|"lan"|null} the enabled zone, or the switched-off zone's mark, or null
+ */
+function closest(index, name, enabled, off) {
+	const starts = suffixes(name);
+	// one step past the last label is the root
+	for (let i = Math.max(0, starts.length - depthOf(index)); i <= starts.length; i++) {
+		const candidate = i === starts.length ? "." : i === 0 ? name : name.slice(starts[i]);
+		const zone = index.zones.get(candidate);
+		if (zone !== undefined && enabled(zone)) return zone;
+		const mark = index.disabled.at.get(candidate);
+		if (off(mark)) return mark;
 	}
 	return null;
 }
 
 /**
+ * Whether the closest zone at or above a name is one that clients outside may not see. A switched-off zone that they could see is
+ * passed over, since they are answered as if it weren't there. So this says the same of a private zone whether it is on or off.
+ * @param {object} index
+ * @param {string} name - folded
+ * @returns {boolean}
+ */
+export function hiddenAt(index, name) {
+	const found = closest(index, name, () => true, (mark) => mark === "lan");
+	return found !== null && (typeof found === "string" || found.hidden);
+}
+
+/**
+ * Whether the closest stored zone at or above a name, of those this client may see, is a switched-off one (section 6.10).
+ * @param {object} index
+ * @param {string} name - folded
+ * @param {{ lan: boolean }} options
+ * @returns {boolean}
+ */
+export function insideDisabled(index, name, { lan }) {
+	return typeof closest(index, name, (zone) => lan || !zone.hidden, (mark) => seen(mark, lan)) === "string";
+}
+
+/**
  * What kind of zone was found.
  * @param {object} found
- * @returns {"primary"|"secondary"|"forward"|"stub"|"failed"|"disabled"}
+ * @returns {"primary"|"secondary"|"forward"|"stub"|"failed"}
  */
 export function kindOf(found) {
 	return found.closed === null ? found.snapshot.kind : found.closed;
@@ -162,19 +219,6 @@ export function parentZone(index, key, lan, { builtin = true } = {}) {
 }
 
 /**
- * What a disabled zone answers, in one place. DECISION 1 (section 15) IS OPEN: the user has not yet said whether a switched-off zone
- * answers as if it were absent, with SERVFAIL for everyone, or with SERVFAIL for a private zone only. This stand-in is none of the
- * three. A name in the zone gets SERVFAIL with extended error 14 (Not Ready), which gives a private name away to nobody and doesn't say
- * that the name doesn't exist. A name above the zone is not covered: `settle` still answers NXDOMAIN for it (the zone is not in
- * `above`), which is right under option (a) and wrong under (b) and (c). `findZone` only returns a disabled zone to a client that may
- * see it.
- * @returns {{ rcode: number, error: { code: number, text: string } }}
- */
-export function disabledAnswer() {
-	return { rcode: 2, error: extended(14) };
-}
-
-/**
  * The A and AAAA addresses a node holds, the A records first. A node with a CNAME has none: an alias can't hold the name of a server
  * (RFC 2181 section 10.3).
  * @param {object} node
@@ -212,7 +256,7 @@ function leftBelowCut(zone, client, name) {
 }
 
 /**
- * Whether a zone found gives no name server an address: a failed or disabled one, and a built-in one, whose `localhost.` would send
+ * Whether a zone found gives no name server an address: a failed one, and a built-in one, whose `localhost.` would send
  * the resolver to this machine.
  * @param {object} zone
  * @returns {boolean}
@@ -222,7 +266,7 @@ const namesNoServer = (zone) => zone.closed !== null || zone.builtin === true;
 /**
  * The addresses of a name server's host name for this client, looked up as an ordinary A and AAAA question in the zones it may see: a
  * hosted zone, a wildcard and `stripped` included, glue at or below a cut first (RFC 1034 section 4.3.2 step 3b: "whatever addresses are
- * available"). A name in a held, failed, disabled, built-in, forward or stub zone has none here.
+ * available"). A name in a held, failed, built-in, forward or stub zone has none here.
  * @param {object} index
  * @param {{ view: string, isLan: boolean }} client
  * @param {string} target - folded
@@ -284,12 +328,9 @@ function addressOf(index, client, host, from, stats) {
 	const lan = client.isLan;
 	const zone = findZone(index, name, { lan });
 	if (zone === null) {
-		// Only in a zone hidden from this client: a server that only a private one named has no address and is never asked
-		// outside, but a name public DNS gave already is looked up as usual, and the zone counts as absent.
-		if (!lan) {
-			const hidden = findZone(index, name, { lan: true });
-			if (hidden !== null) return from === null || from === undefined ? null : none();
-		}
+		// Only in a zone hidden from this client, on or switched off: a server that only a private one named has no address and is
+		// never asked outside, but a name public DNS gave already is looked up as usual, and the zone counts as absent.
+		if (!lan && hiddenAt(index, name)) return from === null || from === undefined ? null : none();
 		return null;
 	}
 	// A held zone (21.3), after the lines for a hidden one: a client from whom the zone was hidden learns nothing new from a hold.

@@ -16,7 +16,8 @@
 /**
  * @fileoverview The whole authoritative answer (CLDMV/digby#13, sections 5, 6.4 to 6.9): `answer` takes a question to a result, following
  * CNAMEs through the zones; `resume` takes the resolver's part of a chain and goes on; `settle` is the one place that stops an NXDOMAIN
- * for a name at or above a zone of ours (6.8); `brief` is where the 60-second limit of a disabled zone (6.10) will go. A reserved
+ * for a name at or above a zone of ours (6.8); `brief` then limits to 60 seconds what a client may keep about the names of a
+ * switched-off zone (6.10). A reserved
  * name that no stored zone covers is answered by its built-in zone (CLDMV/digby#72). Pure data: no codec, socket, rummage or slothlet
  * code. The result is the one shape of section 6.4, fixed for S2, S3 and S6.
  *
@@ -45,7 +46,7 @@ import {
 	soaRrset
 } from "./lookup.mjs";
 import { hasProof, reservedEntry } from "./reserved.mjs";
-import { delegationRoute, disabledAnswer, findZone, heldFor, parentZone, stops, viewMayUse } from "./zone.mjs";
+import { delegationRoute, findZone, heldFor, insideDisabled, parentName, parentZone, seen, stops, viewMayUse } from "./zone.mjs";
 
 /** The most CNAMEs one answer follows. The 17th is SERVFAIL (RFC 1034 section 3.6.2: loops are "signalled as an error"). */
 const MAX_LINKS = 16;
@@ -55,6 +56,11 @@ const NXDOMAIN = 3;
 const REFUSED = 5;
 /** What `cache.failure` is by default, in seconds: the TTL a "no DS" may have when the proof could not be fetched (6.9). */
 const FAILURE_TTL = 5;
+/** The most a TTL about the names of a switched-off zone may be, in seconds (6.10). */
+const BRIEF_TTL = 60;
+const TYPE_DNAME = 39;
+const TYPE_NSEC = 47;
+const TYPE_NSEC3 = 50;
 
 const EMPTY = Object.freeze([]);
 /** What a step says when the zone itself answered it. */
@@ -155,7 +161,7 @@ function fail(result, rcode, error) {
 	result.pending = null;
 }
 
-/** SERVFAIL with extended error 14, Not Ready: a failed or held zone, a record set aside, and what a disabled zone answers for now (decision 1). */
+/** SERVFAIL with extended error 14, Not Ready: a failed or held zone, and a record set aside. */
 function notReady(result) {
 	fail(result, SERVFAIL, extended(14));
 }
@@ -260,15 +266,6 @@ function negative(result, found, rcode) {
 }
 
 /**
- * What a disabled zone answers. DECISION 1 IS OPEN, so this is a stand-in that chooses nothing: see `disabledAnswer` in zone.mjs.
- * @param {object} result
- */
-function disabled(result) {
-	const stand = disabledAnswer();
-	fail(result, stand.rcode, stand.error);
-}
-
-/**
  * A negative answer that the zone gives as a whole, not from one of its nodes: its own NODATA for DS at its name, and the NXDOMAIN
  * of a built-in zone whose names don't exist.
  * @param {object} result
@@ -362,10 +359,6 @@ function dsAtApex(ctx, result, step, found, name) {
 				return negative(result, parent, NOERROR);
 			}
 		}
-	}
-	if (found.closed === "disabled") {
-		step.found = "disabled";
-		return disabled(result);
 	}
 	if (found.closed === "failed" || heldFor(found, client)) {
 		step.found = found.closed === null ? "held" : "closed";
@@ -572,9 +565,6 @@ function walk(ctx, result, name) {
 				ownNegative(result, found, NXDOMAIN);
 			} else if (dsAtZone(ctx, found, name)) {
 				dsAtApex(ctx, result, step, found, name);
-			} else if (found.closed === "disabled") {
-				step.found = "disabled";
-				disabled(result);
 			} else if (found.closed !== null || heldFor(found, client)) {
 				step.found = found.closed === null ? "held" : "closed";
 				notReady(result);
@@ -615,7 +605,7 @@ function keepOf(ctx, result) {
  * NOERROR: NODATA. The authority section holds the SOA that came with the denial and nothing else (an NSEC or NSEC3 would prove the
  * opposite, and its RRSIGs go with it), AD is 0, and `limit.kind` is `"nodata"`. A stale denial that becomes NODATA carries extended
  * error 3, not 19. Only denials change: data, REFUSED and SERVFAIL stay. This is the one place, and it runs last in `answer` and in
- * `resume`; only `brief` comes after it.
+ * `resume`; only `brief` comes after it, and that changes TTLs alone.
  * @param {object} index
  * @param {{ isLan: boolean }} client
  * @param {object} result - changed in place
@@ -623,8 +613,7 @@ function keepOf(ctx, result) {
  */
 export function settle(index, client, result) {
 	if (result.pending !== null || result.rcode !== NXDOMAIN || result.steps.length === 0) return result;
-	const where = index.above.get(result.steps[result.steps.length - 1].name);
-	if (where === undefined || (where === "lan" && !client.isLan)) return result;
+	if (!seen(index.above.get(result.steps[result.steps.length - 1].name), client.isLan)) return result;
 	result.rcode = NOERROR;
 	result.ad = false;
 	result.authorities = result.authorities.filter((record) => record.type === TYPE_SOA);
@@ -633,15 +622,83 @@ export function settle(index, client, result) {
 	return result;
 }
 
+/** @returns {(record: object) => object} a record with a TTL of at most `ttl`: the record itself, or a new one */
+const atMost = (ttl) => (record) => (record.ttl > ttl ? { ...record, ttl } : record);
+
 /**
- * The 60-second limit of a disabled zone (section 6.10) goes here, after `settle`. DECISION 1 IS OPEN: what a switched-off zone
- * answers, and so what this limits, is the user's to say. Until then it changes nothing.
+ * Whether a whole reply is about the names of a switched-off zone, so that every TTL in it is limited: a name of the chain is inside
+ * one; DS is asked at a zone's own name, which the parent's side answers, and the name above is inside one; or it is an NXDOMAIN
+ * for a name above one, which denies everything below too.
+ * @param {object} index
+ * @param {boolean} lan
+ * @param {object} result
+ * @param {number} type - the question's
+ * @returns {boolean}
+ */
+function aboutDisabled(index, lan, result, type) {
+	const { steps } = result;
+	if (steps.some((step) => insideDisabled(index, step.name, { lan }))) return true;
+	const last = steps[steps.length - 1].name;
+	if (type === TYPE_DS && index.zones.has(last)) {
+		const above = parentName(last);
+		if (above !== null && insideDisabled(index, above, { lan })) return true;
+	}
+	return result.rcode === NXDOMAIN && seen(index.disabled.above.get(last), lan);
+}
+
+/** The type and owner of a record, an RRSIG under the type it covers: an rrset and its signatures have the same. */
+const rrsetKey = (record) => `${record.type === TYPE_RRSIG ? record.data?.typeCovered : record.type} ${fold(record.name)}`;
+
+/**
+ * The rrsets of a reply that could be used to deny, or to lead away from, the names of a switched-off zone later on: every NSEC and
+ * NSEC3 of a signer at or above one (RFC 8198), and a DNAME above one.
+ * @param {object} index
+ * @param {boolean} lan
+ * @param {object} result
+ * @returns {Set<string>} their {@link rrsetKey}
+ */
+function proofsAbout(index, lan, result) {
+	const { at, above } = index.disabled;
+	const keys = new Set();
+	for (const records of [result.answers, result.authorities]) {
+		for (const record of records) {
+			const { type, data } = record;
+			if (type !== TYPE_RRSIG || (data?.typeCovered !== TYPE_NSEC && data?.typeCovered !== TYPE_NSEC3) || typeof data.signerName !== "string") continue;
+			const signer = fold(data.signerName);
+			if (seen(at.get(signer), lan) || seen(above.get(signer), lan)) keys.add(rrsetKey(record));
+		}
+	}
+	for (const record of result.answers) if (record.type === TYPE_DNAME && seen(above.get(fold(record.name)), lan)) keys.add(rrsetKey(record));
+	return keys;
+}
+
+/**
+ * The 60-second limit of a switched-off zone (section 6.10), so that a client finds the zone again soon after it is switched on.
+ * It runs after `settle` and changes nothing but TTLs, and only for a client that may see the zone: for any other, a private zone
+ * that is off has to look like one that is on. The records are shared with the zones and the cache, so it makes new ones. The SOA's
+ * own TTL is lowered, never its MINIMUM, which its signature covers. With no zone switched off it returns at once.
  * @param {object} index
  * @param {{ isLan: boolean }} client
- * @param {object} result
+ * @param {object} result - changed in place
+ * @param {number} type - the question's
  * @returns {object} the same result
  */
-export function brief(index, client, result) {
+export function brief(index, client, result, type) {
+	if (index.disabled.at.size === 0 || result.pending !== null) return result;
+	const lan = client.isLan;
+	const limit = atMost(BRIEF_TTL);
+	if (aboutDisabled(index, lan, result, type)) {
+		result.answers = result.answers.map(limit);
+		result.authorities = result.authorities.map(limit);
+		result.additionals = result.additionals.map(limit);
+		return result;
+	}
+	const keys = proofsAbout(index, lan, result);
+	if (keys.size > 0) {
+		const some = (record) => (keys.has(rrsetKey(record)) ? limit(record) : record);
+		result.answers = result.answers.map(some);
+		result.authorities = result.authorities.map(some);
+	}
 	return result;
 }
 
@@ -655,7 +712,7 @@ function finish(ctx, result) {
 	if (result.pending === null) result.ad = false;
 	result.source = result.zone !== null && result.rcode !== SERVFAIL && result.rcode !== REFUSED ? "zone" : "none";
 	settle(ctx.index, ctx.client, result);
-	brief(ctx.index, ctx.client, result);
+	brief(ctx.index, ctx.client, result, ctx.type);
 	result.keep = keepOf(ctx, result);
 	return result;
 }
@@ -737,7 +794,7 @@ function checkable(cnames, records) {
  * @returns {object}
  */
 function capTtls(part, ttl) {
-	const cap = (record) => (record.ttl > ttl ? { ...record, ttl } : record);
+	const cap = atMost(ttl);
 	return { ...part, answers: part.answers.map(cap), authorities: part.authorities.map(cap) };
 }
 
@@ -785,7 +842,7 @@ function visit(result, name, found, zone) {
 }
 
 /**
- * Look at the zone of the pending name again before the resolver's part is used. The zone that is there now must not be disabled,
+ * Look at the zone of the pending name again before the resolver's part is used. The zone that is there now must not be
  * failed or held for this client. For the two DS questions that are asked of a route (the proof, and the second call above a stub or
  * forward zone) it must also still be the zone at that name, of the same kind: hosted for the proof, stub or forward for the second
  * call. Every other path checks only the first part: the engine gives `resume` the generation of the run that made `result` with
@@ -805,11 +862,6 @@ function recheck(ctx, out, pending, name) {
 		return null;
 	}
 	if (zone === null) return { zone };
-	if (zone.closed === "disabled") {
-		visit(out, name, "disabled", zone.key);
-		disabled(out);
-		return null;
-	}
 	const kind = zone.closed === null ? zone.snapshot.kind : null;
 	const hostedNow = isHosted(kind);
 	if (zone.closed !== null || heldFor(zone, ctx.client) || (dsAt && (pending.proof ? !hostedNow : hostedNow))) {
@@ -976,7 +1028,7 @@ function finishResume(ctx, result, source, hosted = false) {
 	if (hosted && result.chain.links === 0) result.aa = true;
 	if (result.pending === null) {
 		settle(ctx.index, ctx.client, result);
-		brief(ctx.index, ctx.client, result);
+		brief(ctx.index, ctx.client, result, ctx.type);
 	}
 	result.keep = null;
 	return result;
