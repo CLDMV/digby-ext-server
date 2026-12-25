@@ -209,7 +209,8 @@ row(
 		const sig = (name, covered, signer = "example.net.") => recSig(name, covered, signer, { ttl: 3600 });
 		const nsec = (name, signer) => [recNsec(name, `z${name}`, [1], 3600), sig(name, T.NSEC, signer)];
 		const nsec3 = record("abc.example.net.", 50, { hashAlgorithm: 1, flags: 0, iterations: 0, salt: new Uint8Array(0), nextHashed: new Uint8Array(20), types: [1] }, 3600);
-		const dname = record("old.example.net.", 39, { target: "new.example.org." }, 3600);
+		// the codec has no DNAME: its data is the octets of `new.example.org.`
+		const dname = record("old.example.net.", 39, { data: Uint8Array.from([3, 110, 101, 119, 7, 101, 120, 97, 109, 112, 108, 101, 3, 111, 114, 103, 0]) }, 3600);
 		const soa = () => [soaOf("example.net.", 3600, 10800), sig("example.net.", T.SOA)];
 		const answers = (question) => {
 			if (question.name === "zz.example.net.") return part({ answers: nsec("zz.example.net.") });
