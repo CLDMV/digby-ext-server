@@ -40,6 +40,7 @@ import { fold } from "./names.mjs";
 import { readPolicy } from "./policy.mjs";
 import { createReply } from "./reply.mjs";
 import { copyStats, createStats } from "./stats.mjs";
+import { TRANSPORTS } from "./transport.mjs";
 import { address as zoneAddress, stops } from "./zone.mjs";
 
 const NOERROR = 0;
@@ -225,6 +226,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 	const stats = createStats();
 	const reply = createReply({ wire, stats });
 	const limiter = createLimiter({ clock, policy: current });
+	const OPTION_PADDING = wire.constants.edns.option().PADDING;
 	const cookies = createCookies({ random, clock });
 	const cache = createCache({ clock, policy: current, reply, format: wire.record.format, stats });
 	// the resolver's `from` is cut to the two fields `address` reads, before the misses note what it was asked (section 2)
@@ -241,7 +243,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 
 	/** What the limiter is handed, reused because it reads both at once and keeps neither. */
 	const limitArg = { kind: "", name: "" };
-	const takeArg = { address: null, limit: limitArg, internal: false, cookie: "none", transport: "udp" };
+	const takeArg = { address: null, limit: limitArg, internal: false, cookie: "none", transport: "" };
 
 	/**
 	 * The generation of now (section 4.4). Both pointers are read; if either differs from the generation's, a new one starts and the
@@ -281,14 +283,18 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 	}
 
 	/**
-	 * Send one reply and count it.
+	 * Send one reply and count it. This is where a reply is padded, and nowhere else: a message signed after it was made (zone
+	 * copies, later) must not be padded afterwards, so it hands no tail in here.
 	 * @param {object} q
-	 * @param {Uint8Array} bytes
+	 * @param {Uint8Array} bytes - finished
+	 * @param {Uint8Array|null} tail - the OPT record at the end of `bytes`, or null when the reply has none
 	 * @param {number} rcode - the whole rcode, extended bits included
 	 * @param {string} source
 	 * @param {boolean} counted - whether the rcode and source describe data that was sent (a slip's don't)
 	 */
-	function deliver(q, bytes, rcode, source, counted) {
+	function deliver(q, bytes, tail, rcode, source, counted) {
+		// before `sent` is set: after a throw from here `failed` still answers
+		if (q.padding && tail !== null && q.channel.facts.padded) bytes = reply.pad(bytes, tail);
 		let sent;
 		q.sent = true;
 		if (closed) return;
@@ -318,13 +324,12 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 	 * @returns {"pass"|"drop"|"slip"}
 	 */
 	function limited(q, limit, internal) {
-		if (q.channel.transport !== "udp") return "pass";
 		limitArg.kind = limit.kind;
 		limitArg.name = fold(limit.name ?? "");
 		takeArg.address = q.addr;
 		takeArg.internal = internal;
 		takeArg.cookie = q.verdict;
-		takeArg.transport = "udp";
+		takeArg.transport = q.channel.transport;
 		return limiter.take(takeArg);
 	}
 
@@ -342,7 +347,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 		return reply.tail({
 			dnssec: q.dnssec,
 			cookie: q.cookieOut !== null,
-			keepalive: q.keepalive && q.channel.transport === "tcp" ? Math.floor(current.tcp.idle / 100) : null,
+			keepalive: q.keepalive && q.channel.facts.keepalive ? Math.floor(current.tcp.idle / 100) : null,
 			error,
 			extended,
 			size: current.edns.size
@@ -384,7 +389,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 		if (echo === null && opt !== null) bytes = bareWithTail(q, rcode, flags, opt, slip);
 		else bytes = reply.error({ query: q.data, header: q.header, question: echo, rcode, flags, tail: opt, cookie: q.cookieOut, tc: slip });
 		if (slip) stats.truncated.limited++;
-		deliver(q, bytes, rcode, "none", !slip);
+		deliver(q, bytes, opt, rcode, "none", !slip);
 	}
 
 	/** SERVFAIL for a query that could not be answered, with extended error 14 when asked. */
@@ -458,9 +463,10 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 		const first = q.message.questions[0];
 		if (verdict === "slip") {
 			stats.truncated.limited++;
-			const bytes = reply.error({ query: q.data, header: q.header, question: first, rcode: src.rcode, flags, tail: tailFor(q, null, 0), cookie: q.cookieOut, tc: true });
+			const tail = tailFor(q, null, 0);
+			const bytes = reply.error({ query: q.data, header: q.header, question: first, rcode: src.rcode, flags, tail, cookie: q.cookieOut, tc: true });
 			if (src.aa) bytes[2] |= 0x04;
-			deliver(q, bytes, src.rcode, src.source, false);
+			deliver(q, bytes, tail, src.rcode, src.source, false);
 			return;
 		}
 		let body = stored;
@@ -479,7 +485,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 			const limit = reply.limit({ transport: q.channel.transport, client: q.edns === null ? null : q.edns.udpSize, own: current.edns.size });
 			bytes = reply.join({ query: q.data, header: q.header, body, tail, cookie: q.cookieOut, flags, limit }).bytes;
 		}
-		deliver(q, bytes, rcode, source, true);
+		deliver(q, bytes, tail, rcode, source, true);
 	}
 
 	/**
@@ -677,9 +683,10 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 					return undefined;
 				}
 				const flags = { ra: client.recursion === true };
-				const bytes = bareWithTail(q, rcode, flags, tailFor(q, null, rcode >> 4), verdict === "slip");
+				const tail = tailFor(q, null, rcode >> 4);
+				const bytes = bareWithTail(q, rcode, flags, tail, verdict === "slip");
 				if (verdict === "slip") stats.truncated.limited++;
-				deliver(q, bytes, rcode, "none", verdict !== "slip");
+				deliver(q, bytes, tail, rcode, "none", verdict !== "slip");
 				return undefined;
 			}
 			return sendError(q, FORMERR, { client });
@@ -709,7 +716,13 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 	 */
 	function handle(q) {
 		const { data, from } = q;
-		stats.queries[q.channel.transport]++;
+		const { transport } = q.channel;
+		// not in `createStats` for every transport: a pair of counters appears with the first question over it
+		if (stats.queries[transport] === undefined) {
+			stats.queries[transport] = 0;
+			stats.replies[transport] = 0;
+		}
+		stats.queries[transport]++;
 		if (!(data instanceof Uint8Array) || data.length < 12 || from === null || typeof from !== "object" || from.port === 0 || typeof from.address !== "string") {
 			stats.dropped.malformed++;
 			return undefined;
@@ -745,6 +758,8 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 			for (const o of edns.options) {
 				if (o.code === OPTION_COOKIE) option ??= o;
 				else if (o.code === OPTION_KEEPALIVE) q.keepalive = true;
+				// kept as a flag: `shrink` drops the options before a wait
+				else if (o.code === OPTION_PADDING) q.padding = true;
 			}
 			if (option !== null && current.cookie.enabled) {
 				q.verdict = cookies.check({ client: option.client, server: option.server, address: addr });
@@ -773,7 +788,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 			}
 			const slip = verdict === "slip";
 			if (slip) stats.truncated.limited++;
-			deliver(q, reply.error({ query: data, header, question: null, rcode: SERVFAIL, flags: {}, tc: slip }), SERVFAIL, "none", !slip);
+			deliver(q, reply.error({ query: data, header, question: null, rcode: SERVFAIL, flags: {}, tc: slip }), null, SERVFAIL, "none", !slip);
 		} catch {
 			// no reply can be made: the client asks again
 		}
@@ -783,17 +798,21 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 	 * A channel: what the listener hands queries to (section 3.2).
 	 * @param {object} args
 	 * @param {string|null} args.listener
-	 * @param {"udp"|"tcp"} args.transport
+	 * @param {string} args.transport - a name in `TRANSPORTS`
 	 * @param {(bytes: Uint8Array, from: object, to: object) => boolean} args.send
 	 * @returns {(data: Uint8Array, from: {address: string, port: number}, to: object) => Promise<void>|undefined}
 	 */
 	function open({ listener = null, transport, send } = {}) {
-		if (transport !== "udp" && transport !== "tcp") throw refuse(`open needs a transport of "udp" or "tcp", got ${String(transport)}`, "transport");
+		// the type first: a property lookup turns a list of one name into that name
+		if (typeof transport !== "string" || TRANSPORTS[transport] === undefined) {
+			const names = Object.keys(TRANSPORTS).map((name) => `"${name}"`);
+			throw refuse(`open needs a transport of ${names.join(", ")}, got ${String(transport)}`, "transport");
+		}
 		if (typeof send !== "function") throw refuse("open needs a send function", "send");
-		const channel = { listener, transport, send };
+		const channel = { listener, transport, facts: TRANSPORTS[transport], send };
 		return function receive(data, from, to) {
 			if (closed) return undefined;
-			const q = { channel, data, from, to, sent: false, addr: null, client: null, header: null, message: null, edns: null, dnssec: false, adQuery: false, cdQuery: false, keepalive: false, verdict: "none", cookieOut: null, deadline: null, waited: false, parts: null, failure: null, builtin: false };
+			const q = { channel, data, from, to, sent: false, addr: null, client: null, header: null, message: null, edns: null, dnssec: false, adQuery: false, cdQuery: false, keepalive: false, padding: false, verdict: "none", cookieOut: null, deadline: null, waited: false, parts: null, failure: null, builtin: false };
 			try {
 				const out = handle(q);
 				if (out === undefined) return undefined;

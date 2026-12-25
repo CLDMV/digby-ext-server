@@ -14,13 +14,14 @@
  */
 
 /**
- * @fileoverview Response rate limiting (CLDMV/digby#13, section 9.1). UDP only. A bucket is a client network, a result kind
+ * @fileoverview Response rate limiting (CLDMV/digby#13, section 9.1). Only where `TRANSPORTS` says `limited`, which is UDP. A bucket is a client network, a result kind
  * and a name. It gains `rrl.rate` a second up to `rrl.rate`, loses 1 per reply, and can go down to `-(window * rate)`;
  * below zero is limited. Every `rrl.slip`-th limited reply is sent truncated, the rest are dropped. The count of limited
  * replies goes on across a pass, as section 9.1 reads: it is the bucket's, not the burst's.
  */
 
 import { inRange, network, parseRange } from "./address.mjs";
+import { TRANSPORTS } from "./transport.mjs";
 
 const MAX_BUCKETS = 65536;
 
@@ -71,7 +72,7 @@ export function createLimiter({ clock, policy }) {
 
 	return {
 		take({ address, limit, internal, cookie, transport }) {
-			if (rate === 0 || transport !== "udp" || internal || cookie === "valid") return "pass";
+			if (rate === 0 || !TRANSPORTS[transport].limited || internal || cookie === "valid") return "pass";
 			for (const range of exempt) if (inRange(address, range)) return "pass";
 
 			const now = clock.now();

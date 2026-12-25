@@ -19,6 +19,20 @@
  * shape. Joining copies the stored octets and patches them; the codec is called only to make a body or a tail.
  */
 
+import { TRANSPORTS } from "./transport.mjs";
+
+/** The most octets of one message: what the two length octets of TCP can say. */
+const MESSAGE_MAX = 65535;
+
+/** A padded reply's length is a multiple of this (RFC 8467 section 4.1), except where that would pass `MESSAGE_MAX`. */
+const PADDING_BLOCK = 468;
+
+/** An option's code and length. */
+const OPTION_HEAD = 4;
+
+/** Where the length of an OPT record's options stands: after the root name, the type, the class and the TTL (RFC 6891 section 6.1.2). */
+const OPT_LENGTH_AT = 9;
+
 /** The most tails, and the most re-encoded questions, kept. A full map is emptied. */
 const MAP_LIMIT = 1024;
 
@@ -27,7 +41,7 @@ const COOKIE_OCTETS = 24;
 
 /**
  * The room a body leaves for the biggest tail (OPT record, extended error, keepalive, cookie), so that body and tail still
- * fit the 65,535 octets of a TCP reply. A body over the rest is counted `oversize` like one the codec refuses. The biggest
+ * fit a whole reply of 65,535 octets. A body over the rest is counted `oversize` like one the codec refuses. The biggest
  * tail is 51 octets plus the extended error text, so 128 leaves room for a text of 77 octets.
  */
 const TAIL_ROOM = 128;
@@ -116,7 +130,7 @@ function applyCase(out, query, nameEnd) {
  * @param {object} options
  * @param {object} options.wire - the captured wire surface
  * @param {object} options.stats - the engine counters; `oversize` and `truncated.size` are raised here
- * @returns {object} `body`, `tail`, `limit`, `join`, `error`
+ * @returns {object} `body`, `tail`, `limit`, `join`, `error`, `pad`
  */
 export function createReply({ wire, stats }) {
 	const encode = wire.encode;
@@ -140,7 +154,7 @@ export function createReply({ wire, stats }) {
 					authorities: result.authorities,
 					additionals: result.additionals
 				},
-				{ maxSize: 65535 - TAIL_ROOM }
+				{ maxSize: MESSAGE_MAX - TAIL_ROOM }
 			);
 		} catch (err) {
 			if (isWireError(err) && err.code === "MESSAGE_TOO_LARGE") {
@@ -208,7 +222,7 @@ export function createReply({ wire, stats }) {
 	}
 
 	function limitOf({ transport, client, own }) {
-		if (transport === "tcp") return 65535;
+		if (TRANSPORTS[transport].whole) return MESSAGE_MAX;
 		if (client === null || client === undefined) return 512;
 		return Math.min(Math.max(512, client), own);
 	}
@@ -310,5 +324,34 @@ export function createReply({ wire, stats }) {
 		return out;
 	}
 
-	return { body: bodyOf, tail: tailOf, limit: limitOf, join: joinOf, error: errorOf };
+	/**
+	 * A finished reply with the padding option (RFC 7830) as the last one of its OPT record, in a new array: its length becomes
+	 * the next multiple of 468 that has room for the option's own head, or 65,535 where that multiple is more. With less room
+	 * than the head left, the reply is given back as it is.
+	 *
+	 * The size the client names in its OPT record doesn't cap this, although RFC 7830 section 4 says it should: that size is
+	 * about UDP (RFC 6891 section 6.2.3; RFC 8484 section 6 for DoH), and only encrypted transports are padded.
+	 * @param {Uint8Array} bytes - a finished reply; not written to
+	 * @param {Uint8Array} tail - its OPT record, which stands at the very end of `bytes`
+	 * @returns {Uint8Array}
+	 */
+	function padOf(bytes, tail) {
+		const least = bytes.length + OPTION_HEAD;
+		if (least > MESSAGE_MAX) return bytes;
+		// zero-filled, so the padding octets are 0 (RFC 7830 section 3)
+		const out = new Uint8Array(Math.min(MESSAGE_MAX, Math.ceil(least / PADDING_BLOCK) * PADDING_BLOCK));
+		out.set(bytes);
+		const padding = out.length - least;
+		out[bytes.length] = option.PADDING >>> 8;
+		out[bytes.length + 1] = option.PADDING & 0xff;
+		out[bytes.length + 2] = padding >>> 8;
+		out[bytes.length + 3] = padding & 0xff;
+		const at = bytes.length - tail.length + OPT_LENGTH_AT;
+		const length = ((out[at] << 8) | out[at + 1]) + OPTION_HEAD + padding;
+		out[at] = length >>> 8;
+		out[at + 1] = length & 0xff;
+		return out;
+	}
+
+	return { body: bodyOf, tail: tailOf, limit: limitOf, join: joinOf, error: errorOf, pad: padOf };
 }

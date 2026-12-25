@@ -46,6 +46,7 @@ import {
 	soaRrset
 } from "./lookup.mjs";
 import { hasProof, reservedEntry } from "./reserved.mjs";
+import { TRANSPORTS } from "./transport.mjs";
 import { delegationRoute, findZone, heldFor, insideDisabled, parentName, parentZone, seen, stops, viewMayUse } from "./zone.mjs";
 
 /** The most CNAMEs one answer follows. The 17th is SERVFAIL (RFC 1034 section 3.6.2: loops are "signalled as an error"). */
@@ -450,7 +451,7 @@ function anyAt(ctx, result, found, r) {
 	let chosen;
 	const cname = rrsetOf(node, TYPE_CNAME);
 	if (cname !== undefined) chosen = [TYPE_CNAME];
-	else if (ctx.options.transport === "udp" && ctx.options.minimal !== false) chosen = [Number(types[0])];
+	else if (TRANSPORTS[ctx.options.transport].minimal && ctx.options.minimal !== false) chosen = [Number(types[0])];
 	else chosen = types.map(Number);
 	const records = [];
 	for (const type of chosen) records.push(...recordsOf(owner, type, rrsetFor(type), keep));
@@ -723,7 +724,7 @@ function finish(ctx, result) {
  * @param {{ zones: object }} generation - `zones` is the index
  * @param {{ view: string, recursion: boolean, internal: boolean, isLan: boolean }} client
  * @param {{ name: string, type: number, class: number }} question - the name folded
- * @param {{ transport: "udp"|"tcp", recurse: boolean, dnssec: { wanted: boolean, unchecked: boolean }, minimal: boolean, stats: object|null, failure?: number }} options
+ * @param {{ transport: string, recurse: boolean, dnssec: { wanted: boolean, unchecked: boolean }, minimal: boolean, stats: object|null, failure?: number }} options
  * @returns {object} a result
  */
 export function answer(generation, client, question, options) {
