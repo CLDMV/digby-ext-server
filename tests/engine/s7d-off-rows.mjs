@@ -515,6 +515,39 @@ row(
 );
 
 row(
+	"D8 (3.66) at the listed name: a forwarder or delegated servers there are not believed about a name in a switched-off zone below",
+	async () => {
+		const result = {};
+		const states = {
+			forwarded: { zones: [routed("home.arpa.", "forward")], off: "lab.home.arpa.", asked: "a.home.arpa.", target: "x.lab.home.arpa.", kind: "forward", route: "home.arpa." },
+			delegated: { zones: [hosted("home.arpa.", { "sub.home.arpa.": cut("ns.example.net.") })], off: "x.sub.home.arpa.", asked: "h.sub.home.arpa.", target: "y.x.sub.home.arpa.", kind: "delegation", route: "sub.home.arpa." }
+		};
+		for (const [state, { zones, off: name, asked, target, kind, route }] of Object.entries(states)) {
+			const index = off(zones, [name]);
+			// a resolver that doesn't look at `stop`: the engine cuts what it brought itself
+			const api = await env({ index, answers: (question) => part({ answers: [recCname(question.name, target), recA(target, "203.0.113.7")] }) });
+			const used = { kind, id: "x", zone: route };
+			result[state] = {
+				reply: three(await get(api, ask(asked))),
+				asked: api.asked(),
+				stops: stops(index, target, { lan: true, route: used, type: T.A }),
+				address: address(index, client(), target, used)
+			};
+		}
+		return result;
+	},
+	(() => {
+		const each = (asked, target, zoneName) => ({
+			reply: [3, [`${asked} 60 CNAME ${target}`], ["home.arpa. 60 SOA"]],
+			asked: [`${asked}@${zoneName}`],
+			stops: true,
+			address: { addresses: [] }
+		});
+		return { forwarded: each("a.home.arpa.", "x.lab.home.arpa.", "home.arpa."), delegated: each("h.sub.home.arpa.", "y.x.sub.home.arpa.", "sub.home.arpa.") };
+	})()
+);
+
+row(
 	"D8 (3.66) DS under a switched-off zone: at most 60, for a zone of ours below example.com. and for the root's DS of home.arpa.",
 	async () => {
 		const api = await env({ index: off([hosted("lan.example.com.", { "host.lan.example.com.": host("10.0.10.20") })], ["example.com."]) });

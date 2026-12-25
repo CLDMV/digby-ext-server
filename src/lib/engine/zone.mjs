@@ -59,6 +59,14 @@ function depthOf(index) {
 export const seen = (mark, lan) => mark !== undefined && (lan || mark === "all");
 
 /**
+ * Whether a client may see an enabled zone: a hidden one is for clients on the LAN only.
+ * @param {object} zone
+ * @param {boolean} lan
+ * @returns {boolean}
+ */
+const visible = (zone, lan) => lan || !zone.hidden;
+
+/**
  * Whether a question for a name could leave through the zone found for it: a forward or stub zone, or a hosted one that delegates
  * the name or a name on the way to it, in any of its variants. Nothing leaves through a failed one.
  * @param {object} zone - the closest zone at or above the name
@@ -94,7 +102,7 @@ export function findZone(index, name, { lan, builtin = true }) {
 	for (let i = Math.max(0, starts.length - depthOf(index)); i < starts.length; i++) {
 		const candidate = i === 0 ? name : name.slice(starts[i]);
 		const zone = zones.get(candidate);
-		if (zone !== undefined && (lan || !zone.hidden)) {
+		if (zone !== undefined && visible(zone, lan)) {
 			const own = off && builtin ? builtinZone(name) : null;
 			return own !== null && leadsOut(zone, name) ? own : zone;
 		}
@@ -103,7 +111,7 @@ export function findZone(index, name, { lan, builtin = true }) {
 	const own = builtin ? builtinZone(name) : null;
 	if (own !== null) return own;
 	const root = zones.get(".");
-	if (root !== undefined && (lan || !root.hidden)) return root;
+	if (root !== undefined && visible(root, lan)) return root;
 	return null;
 }
 
@@ -148,7 +156,7 @@ export function hiddenAt(index, name) {
  * @returns {boolean}
  */
 export function insideDisabled(index, name, { lan }) {
-	return typeof closest(index, name, (zone) => lan || !zone.hidden, (mark) => seen(mark, lan)) === "string";
+	return typeof closest(index, name, (zone) => visible(zone, lan), (mark) => seen(mark, lan)) === "string";
 }
 
 /**
@@ -337,7 +345,7 @@ function addressOf(index, client, host, from, stats) {
 	if (heldFor(zone, client)) return none();
 	// The delegated zone in use: at or below the cut of a delegation, with no closer zone of ours, its own servers are asked,
 	// except for a host whose address is set aside here.
-	if (from !== null && from !== undefined && from.kind === "delegation" && typeof from.zone === "string" && isAtOrBelow(name, from.zone) && !isAtOrBelow(zone.key, from.zone)) return leftBelowCut(zone, client, name);
+	if (zone.builtin !== true && from !== null && from !== undefined && from.kind === "delegation" && typeof from.zone === "string" && isAtOrBelow(name, from.zone) && !isAtOrBelow(zone.key, from.zone)) return leftBelowCut(zone, client, name);
 	if (namesNoServer(zone)) return none();
 	const kind = zone.snapshot.kind;
 	if (kind === "forward" || kind === "stub") return viewMayUse(zone, client) ? { route: zone.route } : none();
@@ -385,6 +393,8 @@ export function stops(index, name, { lan, route = null, type, stats = null }) {
 		if (type === TYPE_DS && route !== null && route.zone === target) return true;
 		const found = findZone(index, target, { lan });
 		if (found === null) return false;
+		// It has the name of the stored zone it stands in for, and is never the zone in use.
+		if (found.builtin === true) return true;
 		if (route !== null && (route.kind === "forward" || route.kind === "stub") && found.key === route.zone) return false;
 		if (route !== null && route.kind === "delegation" && isAtOrBelow(target, route.zone) && !isAtOrBelow(found.key, route.zone)) return false;
 		return true;
