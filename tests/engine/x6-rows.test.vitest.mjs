@@ -20,7 +20,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { hosted, lan, short, soaOf } from "../helpers/s7b-env.mjs";
+import { hosted, lan, settle, short, soaOf } from "../helpers/s7b-env.mjs";
 import { alias, host, indexOf, part, recA, recCname } from "../helpers/s3-zones.mjs";
 import { make, NAME } from "../helpers/x6-env.mjs";
 
@@ -180,9 +180,11 @@ describe("a refresh that is running, or failed (Z3, Z4)", () => {
 		}
 		api.to(101);
 		await api.fail();
-		expect(api.hit()).toBe("10.0.20.1");
-		expect(api.last().error).toEqual([3]);
+		// an expired copy is sent after a turn, not at once
+		api.ask({ name: NAME }, lan());
+		await settle();
 		expect(api.calls.length).toBe(2);
+		expect(short(api.last())).toBe("0 [3] 10.0.20.1");
 		expect(api.prefetch().failed).toBe(1);
 	});
 
