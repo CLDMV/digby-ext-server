@@ -36,6 +36,10 @@ function addressOf(client) {
 	return client.address ?? "";
 }
 
+/** The most refreshes that run at once, and the most of them for one client that isn't internal (CLDMV/digby#112). */
+const REFRESH_LIMIT = 50;
+const REFRESH_CLIENT_LIMIT = 10;
+
 /** The most different questions to `address` one call may note (clause 1). A call that asked more keeps nothing. */
 const ASKED_LIMIT = 64;
 
@@ -254,7 +258,7 @@ function copyFrom(value, depth = 0) {
  * @param {(client: object) => string} [options.network] - the key a client counts under in `pending.client` and `pending.internal`
  *   (CLDMV/digby#80), called once for each query that counts. The default is the client's own address. The one for the engine
  *   groups an outside IPv6 client by its /56; a key that is not a string, or a call that throws, counts as the address (and a fault)
- * @returns {{ fetch: Function, flush: Function, configure: Function, size: Function, close: Function }}
+ * @returns {{ fetch: Function, refresh: Function, flush: Function, configure: Function, size: Function, close: Function }}
  */
 export function createMiss({ stats, clock, timers, policy, cache, resolve, network = addressOf }) {
 	let current = policy;
@@ -265,6 +269,10 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 	const open = new Set();
 	/** @type {Map<string, number>} open calls, by the key of the query that started them */
 	const openPerAddress = new Map();
+	/** @type {Set<object>} the calls `refresh` started and that have not ended: they are not in `open` */
+	const refreshes = new Set();
+	/** @type {Map<string, number>} those, by the key of the client whose question set them off */
+	const refreshPerAddress = new Map();
 	/** @type {Set<object>} the isolated calls, which nobody joins */
 	const isolatedCalls = new Set();
 	/** @type {Map<string, number>} queries waiting, by the key of the client (`network`) */
@@ -273,13 +281,34 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 	/** lookups waiting on a client's call: they count with the isolated calls (section 21.5) */
 	let joiners = 0;
 
+	/** Add to a count kept by key, which leaves the map at 0. */
+	function tally(map, key, by) {
+		const count = (map.get(key) ?? 0) + by;
+		if (count === 0) map.delete(key);
+		else map.set(key, count);
+	}
+
+	/** The key a client counts under. A `network` that throws, or gives no string, counts as the address, and a fault. */
+	function keyOf(client) {
+		let key;
+		try {
+			key = network(client);
+		} catch {
+			key = null;
+		}
+		if (typeof key === "string") return key;
+		stats.fault++;
+		return client.address ?? "";
+	}
+
+	/** The counters of early refresh, which appear with the first one. */
+	const prefetch = () => (stats.prefetch ??= { started: 0, failed: 0, skipped: 0 });
+
 	function release(waiter) {
 		waiting--;
 		stats.pending.now--;
 		// back under the key it was taken with, whatever the client is now
-		const left = perAddress.get(waiter.counted) - 1;
-		if (left === 0) perAddress.delete(waiter.counted);
-		else perAddress.set(waiter.counted, left);
+		tally(perAddress, waiter.counted, -1);
 	}
 
 	function settle(waiter, result) {
@@ -359,15 +388,15 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 		call.done = true;
 		timers.clear(call.timer);
 		let stores = false;
+		const placed = call.place;
 		if (call.isolated) isolatedCalls.delete(call);
 		else {
 			// a call that lost its place, was flushed, or asked too much stores nothing (section 21.1 point 5)
-			stores = call.place && !call.overflow;
+			stores = placed && !call.overflow;
 			if (calls.get(call.key) === call) calls.delete(call.key);
-			open.delete(call);
-			const left = openPerAddress.get(call.starter) - 1;
-			if (left === 0) openPerAddress.delete(call.starter);
-			else openPerAddress.set(call.starter, left);
+			// given back where it was counted
+			(call.refresh ? refreshes : open).delete(call);
+			tally(call.refresh ? refreshPerAddress : openPerAddress, call.starter, -1);
 		}
 		call.place = false;
 		if (outcome.abort) call.controller.abort();
@@ -376,6 +405,14 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 		const detail = { asked, zones: call.zones, address: call.address, stop: call.stop };
 		let entry = null;
 		let faulted = outcome.faulted === true;
+		if (call.refresh && !call.joined && !outcome.closing && cache.live(call.key)) {
+			// no client waits for it and the old answer is still good, so nothing but a new one worth keeping may replace it
+			entry = renew(call, outcome, detail, stores, placed);
+			if (entry === null) outcome = { why: outcome.why ?? { code: null, error: null, message: null } };
+			deliver(call, outcome, entry);
+			return;
+		}
+		if (call.refresh && !outcome.closing && outcome.answer === undefined) prefetch().failed++;
 		// Whatever the cache throws, the queries waiting on this call get their result (stale answer or failure) and the fault is counted once.
 		try {
 			if (outcome.answer !== undefined) {
@@ -402,6 +439,30 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 				}
 			}
 		}
+		deliver(call, outcome, entry);
+	}
+
+	/**
+	 * The end of a refresh that no client joined, while its entry is still fresh. A new answer the cache would keep replaces the
+	 * entry. Anything else (a failure, an answer without a lifetime or too large, a call that asked too much) leaves the entry
+	 * as it is, not to be asked again for a while.
+	 * @returns {object | null} the entry for the lookups that wait, when there is one
+	 */
+	function renew(call, outcome, detail, stores, placed) {
+		try {
+			if (stores && outcome.answer !== undefined && cache.keeps(call.key, call.info, outcome.answer, detail)) return cache.put(call.key, call.info, outcome.answer, detail);
+			// a call that was replaced or flushed says nothing about the entry there is now
+			if (placed) cache.defer(call.key);
+			if (placed || outcome.answer === undefined) prefetch().failed++;
+			return outcome.answer !== undefined && call.waiters.size > 0 ? cache.transient(call.info, outcome.answer, detail) : null;
+		} catch {
+			stats.fault++;
+			return null;
+		}
+	}
+
+	/** Give every query that waits for a call what the call ended with. */
+	function deliver(call, outcome, entry) {
 		const waiters = [...call.waiters];
 		call.waiters.clear();
 		for (const waiter of waiters) {
@@ -437,7 +498,10 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 
 	function onRejection(call, err) {
 		if (call.done) return;
-		finish(call, { why: readRejection(err) });
+		const why = readRejection(err);
+		// a resolver that fails says why. No client sees a refresh end, so a throw that says nothing is counted here
+		if (call.refresh && why.code === null) stats.fault++;
+		finish(call, { why });
 	}
 
 	/** Note a call of `address` that gave something but null (clause 1). The same host and `from` are noted once. */
@@ -455,7 +519,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 		call.asked.set(id, { host, from: copyFrom(from), said });
 	}
 
-	function startCall(args, isolated, counted) {
+	function startCall(args, isolated, counted, refresh = false) {
 		const { key, question, route, client, stop, address, dnssec, strict, zones } = args;
 		const controller = new AbortController();
 		const info = {
@@ -472,6 +536,9 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 			key,
 			info,
 			isolated,
+			refresh,
+			// a client's query waits, or has waited, for it
+			joined: false,
 			strict,
 			zones,
 			address,
@@ -494,8 +561,8 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 			if (before !== undefined) before.place = false;
 			calls.set(key, call);
 			call.place = true;
-			open.add(call);
-			openPerAddress.set(call.starter, (openPerAddress.get(call.starter) ?? 0) + 1);
+			(refresh ? refreshes : open).add(call);
+			tally(refresh ? refreshPerAddress : openPerAddress, call.starter, 1);
 		}
 		// what the resolver asks of our zones is noted, whatever the starter's `address` says
 		const noted = typeof address === "function" ? (host, from) => {
@@ -604,15 +671,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 		// one key for the query, made once: every count it takes is given back under it
 		let counted = "";
 		if (!isolated) {
-			try {
-				counted = network(client);
-			} catch {
-				counted = null;
-			}
-			if (typeof counted !== "string") {
-				counted = client.address ?? "";
-				stats.fault++;
-			}
+			counted = keyOf(client);
 			const cap = client.internal ? current.pending.internal : current.pending.client;
 			let over = waiting >= current.pending.total || (perAddress.get(counted) ?? 0) >= cap;
 			// a new call has limits of its own: a call outlives the query that started it (section 21.5)
@@ -646,7 +705,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 			if (!isolated) {
 				waiting++;
 				stats.pending.now++;
-				perAddress.set(counted, (perAddress.get(counted) ?? 0) + 1);
+				tally(perAddress, counted, 1);
 			}
 			const call = join ? running : startCall(args, isolated, counted);
 			if (isolated && join) {
@@ -655,6 +714,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 			}
 			waiter.call = call;
 			call.waiters.add(waiter);
+			if (!isolated) call.joined = true;
 			// give up at the deadline, or sooner with a stale answer to send (section 8.3 step 2). Whether there was a copy when
 			// the query began sets the timer; what is sent is looked up in the cache when it fires (section 21.6)
 			let wait = deadline - now;
@@ -667,8 +727,29 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 		});
 	}
 
+	/**
+	 * Ask again for an answer the cache still has, with nobody waiting (CLDMV/digby#112). The arguments are those of `fetch` for
+	 * the query that set it off, so the question goes out with that client's rights and no others. Nothing starts while any call
+	 * holds the key, over the limits, or with `prefetch.enabled` off. Refreshes are counted apart from the calls of clients, so
+	 * that none of a client's own queries is refused for them.
+	 * @param {object} args - as `fetch` takes them, without `deadline`
+	 */
+	function refresh(args) {
+		const { key, client } = args;
+		if (closed || resolve === null || !current.prefetch.enabled || calls.has(key)) return;
+		const counted = keyOf(client);
+		const own = !client.internal && (refreshPerAddress.get(counted) ?? 0) >= REFRESH_CLIENT_LIMIT;
+		if (own || refreshes.size >= REFRESH_LIMIT || open.size * 2 >= current.pending.total) {
+			prefetch().skipped++;
+			return;
+		}
+		prefetch().started++;
+		startCall(args, false, counted, true);
+	}
+
 	return {
 		fetch,
+		refresh,
 
 		/**
 		 * The calls that match lose their place: they store nothing, still answer those who wait, and a new query starts its
@@ -696,6 +777,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 		/**
 		 * What is open: calls in a place, every call a client started, isolated calls, lookups waiting (those and the ones that
 		 * joined a client's call), queries waiting, and how many keys (`network`) have queries (`addresses`) or calls (`starters`).
+		 * While refreshes run, `refresh` has how many there are and how many keys have them; `calls` counts those in a place too.
 		 * @returns {{ calls: number, open: number, isolated: number, lookups: number, waiting: number, addresses: number, starters: number }}
 		 */
 		size() {
@@ -706,7 +788,8 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 				lookups: isolatedCalls.size + joiners,
 				waiting,
 				addresses: perAddress.size,
-				starters: openPerAddress.size
+				starters: openPerAddress.size,
+				...(refreshes.size > 0 ? { refresh: { calls: refreshes.size, starters: refreshPerAddress.size } } : {})
 			};
 		},
 
@@ -714,7 +797,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 		close() {
 			closed = true;
 			const why = { code: "closed", error: null, message: null };
-			for (const call of [...open, ...isolatedCalls]) finish(call, { why, abort: true, closing: true });
+			for (const call of [...open, ...refreshes, ...isolatedCalls]) finish(call, { why, abort: true, closing: true });
 		}
 	};
 }

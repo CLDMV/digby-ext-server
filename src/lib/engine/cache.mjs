@@ -52,6 +52,14 @@ const DEPTH_LIMIT = 16;
 const DUMP_LIMIT = 500;
 const DUMP_DEFAULT = 100;
 
+/**
+ * Early refresh (CLDMV/digby#112). An entry is due when it has been used `POPULAR` times since it was stored, its life was at
+ * least `WORTH` milliseconds, and no more than a tenth of it, or `LAST` milliseconds, is left.
+ */
+const POPULAR = 3;
+const WORTH = 10_000;
+const LAST = 5_000;
+
 const TYPE_CNAME = 5;
 const TYPE_SOA = 6;
 const TYPE_ANY = 255;
@@ -302,9 +310,14 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		while (total > max && ring.after !== ring) remove(ring.after);
 	}
 
+	/** An entry larger than the whole cache is not kept, rather than pushing every other entry out first. */
+	const fits = (entry) => entry.size <= current.cache.size;
+
+	/** An entry with this lifetime is worth storing. */
+	const lasting = (ttl) => ttl !== null && ttl > 0 && !closed;
+
 	function add(entry) {
-		// an entry larger than the whole cache is not kept, rather than pushing every other entry out first
-		if (entry.size > current.cache.size) return;
+		if (!fits(entry)) return;
 		entries.set(entry.key, entry);
 		append(ring, entry);
 		total += entry.size;
@@ -472,11 +485,29 @@ export function createCache({ clock, policy, reply, format, stats }) {
 			asked,
 			ref: weak(extra?.zones),
 			seq: ++seq,
+			// for early refresh: the questions answered from it, and the time before which it isn't asked again
+			hits: 0,
+			deferred: 0,
 			before: null,
 			after: null
 		});
 		entry.last = entry.targets.length > 0 ? entry.targets[entry.targets.length - 1] : fold(info.name);
 		return entry;
+	}
+
+	/**
+	 * An answer as the entry it would be, with its lifetime. Throws for an answer that counts over the limit of one entry.
+	 */
+	function entryFor(key, info, answer, call) {
+		const now = clock.now();
+		const ttl = lifetimeOf(answer, info, current);
+		return { ttl, entry: makeEntry(key, info, capped(answer, info, ttl, current.cache.ttl.max), now, ttl ?? 0, null, call) };
+	}
+
+	/** The good entry under the key that has not expired, whoever it holds for, or null. Nothing is marked. */
+	function unexpired(key) {
+		const entry = entries.get(key);
+		return entry === undefined || entry.failure !== null || clock.now() >= entry.expires ? null : entry;
 	}
 
 	return {
@@ -488,8 +519,8 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		 */
 		fresh(key, { zones, address, stop, touch = true } = NO_CONTEXT) {
 			if (closed) return null;
-			const entry = entries.get(key);
-			if (entry === undefined || entry.failure !== null || clock.now() >= entry.expires) return null;
+			const entry = unexpired(key);
+			if (entry === null) return null;
 			if (!holds(entry, { zones, address, stop }, touch)) return null;
 			if (touch) {
 				unlink(entry);
@@ -553,15 +584,53 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		 * @returns {object} the entry
 		 */
 		put(key, info, answer, call) {
-			const now = clock.now();
 			// made first, so an answer that can't be kept leaves the older entry as it was
-			const ttl = lifetimeOf(answer, info, current);
-			const entry = makeEntry(key, info, capped(answer, info, ttl, current.cache.ttl.max), now, ttl ?? 0, null, call);
+			const { ttl, entry } = entryFor(key, info, answer, call);
 			const old = entries.get(key);
 			if (old !== undefined) remove(old);
-			if (ttl === null || ttl <= 0 || closed) return entry;
-			add(entry);
+			if (lasting(ttl)) add(entry);
 			return entry;
+		},
+
+		/**
+		 * Would `put` store this answer? Not one without a lifetime, nor one over the size of an entry or of the whole cache.
+		 * Nothing is changed. The parameters are those of `put`.
+		 */
+		keeps(key, info, answer, call) {
+			try {
+				const { ttl, entry } = entryFor(key, info, answer, call);
+				return lasting(ttl) && fits(entry);
+			} catch (error) {
+				if (error.code === "too-big") return false;
+				throw error;
+			}
+		},
+
+		/** Whether a good answer that has not expired is kept under the key, whoever it holds for. Nothing is marked. */
+		live: (key) => unexpired(key) !== null,
+
+		/**
+		 * A client's question was answered from the good entry under the key: is it due to be asked again (CLDMV/digby#112)? It
+		 * has to be popular, to have little of its life left, to say more than that the name or type does not exist, and not to
+		 * have failed a refresh within `stale.retry`.
+		 * @param {string} key
+		 * @param {boolean} count - whether this use counts; false for a question that was counted before
+		 * @returns {boolean}
+		 */
+		hit(key, count) {
+			const entry = unexpired(key);
+			if (entry === null) return false;
+			if (count) entry.hits++;
+			const now = clock.now();
+			const life = entry.expires - entry.stored;
+			if (entry.hits < POPULAR || life < WORTH || entry.expires - now > Math.max(life / 10, LAST) || now < entry.deferred) return false;
+			return entry.answer.rcode === 0 && !isNegative(entry.answer, entry.info);
+		},
+
+		/** A refresh of the entry under the key brought nothing to keep: leave it alone for `stale.retry`. */
+		defer(key) {
+			const entry = entries.get(key);
+			if (entry !== undefined && entry.failure === null) entry.deferred = clock.now() + current.stale.retry;
 		},
 
 		/**

@@ -547,6 +547,24 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 	}
 
 	/**
+	 * A part the cache had fresh answers a client's own question: is its entry due to be asked again (CLDMV/digby#112)? A
+	 * question counts once for each key, however often it runs. The caller leaves out what the query fetched itself.
+	 * @param {object} q
+	 * @param {string} key - the cache key
+	 * @returns {boolean}
+	 */
+	function due(q, key) {
+		const first = q.counted?.has(key) !== true;
+		(q.counted ??= new Set()).add(key);
+		try {
+			return cache.hit(key, first);
+		} catch {
+			stats.fault++;
+			return false;
+		}
+	}
+
+	/**
 	 * Wait for a call, put what it brought into the query, and run the query again from the top. Nothing else happens here.
 	 * @param {object} q
 	 * @param {string} key
@@ -584,6 +602,21 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 		let last = null;
 		let stale = false;
 		let fetched = false;
+		// what this run asks the cache to have asked again, once the reply is out
+		const again = [];
+		// what a call needs of this query and this run, the same for one that is waited for and one that is not
+		const asking = (name, pending, stop) => ({
+			key: name,
+			question: pending.question,
+			route: pending.route,
+			client: { view: client.view, isLan: client.isLan, internal: client.internal === true, address: textOf(q.addr) },
+			strict: index.strict,
+			zones: index,
+			dnssec: options.dnssec,
+			stop,
+			address,
+			isolated: false
+		});
 		while (result.pending !== null) {
 			const { pending } = result;
 			const name = cacheKey({ view: client.view, lan: client.isLan, route: pending.route?.id ?? null, dnssec: q.dnssec, unchecked: q.cdQuery, type: question.type, name: pending.question.name });
@@ -594,6 +627,8 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 				last = part;
 				stale ||= part.stale;
 				fetched ||= part.fetched;
+				// without RD nothing is ever asked, so such a question counts for nothing
+				if (q.header.rd === true && !part.fetched && !part.stale && due(q, name)) again.push(asking(name, pending, stop));
 				result = resume(g, client, result, aged(part, clock.now()), options);
 				continue;
 			}
@@ -626,19 +661,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 				q,
 				name,
 				index.strict,
-				misses.fetch({
-					key: name,
-					question: pending.question,
-					route: pending.route,
-					client: { view: client.view, isLan: client.isLan, internal: client.internal === true, address: textOf(q.addr) },
-					strict: index.strict,
-					zones: index,
-					dnssec: options.dnssec,
-					deadline: q.deadline ?? (q.deadline = clock.now() + current.pending.deadline),
-					stop,
-					address,
-					isolated: false
-				})
+				misses.fetch({ ...asking(name, pending, stop), deadline: q.deadline ?? (q.deadline = clock.now() + current.pending.deadline) })
 			);
 		}
 		// the extended error and the source, once, when the reply is known (section 5)
@@ -647,6 +670,16 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 			if (result.source === "resolver") result.source = stale ? "stale" : fetched ? "resolver" : "cache";
 		}
 		finish(q, g, client, key, question, null, result, false);
+		// only once the reply has been handed over (`sent` is set before the send, so a send that fails counts too)
+		if (q.sent) {
+			for (const args of again) {
+				try {
+					misses.refresh(args);
+				} catch {
+					stats.fault++;
+				}
+			}
+		}
 		return undefined;
 	}
 
@@ -701,7 +734,8 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 		// recursion and RD apart: a built-in zone answers a client that has recursion with RD off, and refuses one without
 		const recursion = client.recursion !== true ? 0 : rd ? 2 : 1;
 		const key = `${client.view}|${client.isLan ? 1 : 0}|${recursion}|${q.dnssec ? 1 : 0}|${first.type}|${question.name}`;
-		// the store is looked in on the first run only, so that a query is counted there once
+		// the store is looked in on the first run only, so that a query is counted there once. It holds no answer of the resolver;
+		// once it does (S7c), a hit here has to count for early refresh and set it off as one in `leave` does (CLDMV/digby#112)
 		const stored = first.type === TYPE_ANY || q.waited ? null : g.bodies.get(key);
 		if (stored !== null) return finish(q, g, client, key, question, stored, null, false);
 		const result = answer(g, client, question, optionsOf(q));
@@ -812,7 +846,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 		const channel = { listener, transport, facts: TRANSPORTS[transport], send };
 		return function receive(data, from, to) {
 			if (closed) return undefined;
-			const q = { channel, data, from, to, sent: false, addr: null, client: null, header: null, message: null, edns: null, dnssec: false, adQuery: false, cdQuery: false, keepalive: false, padding: false, verdict: "none", cookieOut: null, deadline: null, waited: false, parts: null, failure: null, builtin: false };
+			const q = { channel, data, from, to, sent: false, addr: null, client: null, header: null, message: null, edns: null, dnssec: false, adQuery: false, cdQuery: false, keepalive: false, padding: false, verdict: "none", cookieOut: null, deadline: null, waited: false, parts: null, counted: null, failure: null, builtin: false };
 			try {
 				const out = handle(q);
 				if (out === undefined) return undefined;

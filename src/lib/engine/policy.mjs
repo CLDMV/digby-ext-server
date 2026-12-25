@@ -51,7 +51,8 @@ const NUMBERS = [
 const BOOLEANS = [
 	["any.minimal", true],
 	["cookie.enabled", true],
-	["stale.enabled", true]
+	["stale.enabled", true],
+	["prefetch.enabled", true]
 ];
 const MAX_EXEMPT = 256;
 

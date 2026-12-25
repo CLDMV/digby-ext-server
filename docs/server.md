@@ -111,6 +111,16 @@ After every wait the question is worked out again from the top: the client is cl
 
 **Without a resolver** (`status().resolver` is false) every question that has to leave the zones and isn't cached is SERVFAIL with extended error 14, Not Ready.
 
+## Popular names are asked again before they run out (CLDMV/digby#112)
+
+When a question is answered from the cache with an answer that is popular (the third time or more) and has little of its life left (the last tenth, at least 5 seconds), Digby asks for it again in the background, after the reply has gone out. Nobody waits for such a name any more. It costs a few extra questions to the outside. If that fails, the answer stays as it is and runs out as before; no answer is ever used longer than its records allow.
+
+Answers that live less than 10 seconds and answers that say a name doesn't exist are left alone. At most 50 names are asked again at once, 10 for one client outside your internal networks, and none while Digby is busy.
+
+Behind a router that keeps answers itself this rarely does anything: the router asks again only when its own copy has run out, which is when Digby's has too.
+
+To switch it off, set `prefetch.enabled` to `false` in the engine's settings.
+
 ## Transports (CLDMV/digby#115)
 
 The engine answers over four transports. What differs between them is one table, `src/lib/engine/transport.mjs`:
