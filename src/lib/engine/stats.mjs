@@ -32,6 +32,7 @@ export function createStats() {
 		truncated: { size: 0, limited: 0 },
 		cookie: { valid: 0, invalid: 0, none: 0 },
 		pending: { now: 0, refused: 0 },
+		prefetch: { started: 0, failed: 0, skipped: 0 },
 		bodies: { hit: 0, miss: 0 },
 		oversize: 0,
 		fault: 0

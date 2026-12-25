@@ -46,6 +46,6 @@ export async function make({ ttl = 100, answers = lives(ttl), ...more } = {}) {
 		return api.channel.sent.length > before ? (values(api.last())[0] ?? api.last().rcode) : null;
 	};
 	/** How often each counter of early refresh has been raised. */
-	api.prefetch = () => api.counters().prefetch ?? { started: 0, failed: 0, skipped: 0 };
+	api.prefetch = () => api.counters().prefetch;
 	return api;
 }

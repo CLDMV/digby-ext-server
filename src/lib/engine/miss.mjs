@@ -249,7 +249,7 @@ function copyFrom(value, depth = 0) {
 /**
  * Make the misses.
  * @param {object} options
- * @param {object} options.stats - the engine counters; `pending.now`, `pending.refused` and `fault` are raised here
+ * @param {object} options.stats - the engine counters; `pending.now`, `pending.refused`, `prefetch.*` and `fault` are raised here
  * @param {{ now: () => number }} options.clock
  * @param {{ set: Function, clear: Function }} options.timers
  * @param {object} options.policy - `pending.*` and `stale.*` are read
@@ -300,9 +300,6 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 		stats.fault++;
 		return client.address ?? "";
 	}
-
-	/** The counters of early refresh, which appear with the first one. */
-	const prefetch = () => (stats.prefetch ??= { started: 0, failed: 0, skipped: 0 });
 
 	function release(waiter) {
 		waiting--;
@@ -405,14 +402,14 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 		const detail = { asked, zones: call.zones, address: call.address, stop: call.stop };
 		let entry = null;
 		let faulted = outcome.faulted === true;
-		if (call.refresh && !call.joined && !outcome.closing && cache.live(call.key)) {
-			// no client waits for it and the old answer is still good, so nothing but a new one worth keeping may replace it
+		if (call.refresh && !outcome.closing && cache.live(call.key)) {
+			// the old answer is still good, so nothing but a new one worth keeping may replace it, also when a query it doesn't hold for waits
 			entry = renew(call, outcome, detail, stores, placed);
 			if (entry === null) outcome = { why: outcome.why ?? { code: null, error: null, message: null } };
 			deliver(call, outcome, entry);
 			return;
 		}
-		if (call.refresh && !outcome.closing && outcome.answer === undefined) prefetch().failed++;
+		if (call.refresh && !outcome.closing && outcome.answer === undefined) stats.prefetch.failed++;
 		// Whatever the cache throws, the queries waiting on this call get their result (stale answer or failure) and the fault is counted once.
 		try {
 			if (outcome.answer !== undefined) {
@@ -443,20 +440,27 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 	}
 
 	/**
-	 * The end of a refresh that no client joined, while its entry is still fresh. A new answer the cache would keep replaces the
+	 * The end of a refresh while its entry is still fresh. A new answer the cache would keep replaces the
 	 * entry. Anything else (a failure, an answer without a lifetime or too large, a call that asked too much) leaves the entry
 	 * as it is, not to be asked again for a while.
-	 * @returns {object | null} the entry for the lookups that wait, when there is one
+	 * @returns {object | null} the entry for the queries that wait, when there is one
 	 */
 	function renew(call, outcome, detail, stores, placed) {
+		let broken = false;
 		try {
 			if (stores && outcome.answer !== undefined && cache.keeps(call.key, call.info, outcome.answer, detail)) return cache.put(call.key, call.info, outcome.answer, detail);
-			// a call that was replaced or flushed says nothing about the entry there is now
-			if (placed) cache.defer(call.key);
-			if (placed || outcome.answer === undefined) prefetch().failed++;
-			return outcome.answer !== undefined && call.waiters.size > 0 ? cache.transient(call.info, outcome.answer, detail) : null;
 		} catch {
 			stats.fault++;
+			broken = true;
+		}
+		try {
+			// a call that was replaced or flushed says nothing about the entry there is now
+			if (placed) cache.defer(call.key);
+			if (placed || outcome.answer === undefined) stats.prefetch.failed++;
+			return outcome.answer !== undefined && !broken && call.waiters.size > 0 ? cache.transient(call.info, outcome.answer, detail) : null;
+		} catch (error) {
+			// too large to hand on is no mistake of ours
+			if (error?.code !== "too-big") stats.fault++;
 			return null;
 		}
 	}
@@ -499,7 +503,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 	function onRejection(call, err) {
 		if (call.done) return;
 		const why = readRejection(err);
-		// a resolver that fails says why. No client sees a refresh end, so a throw that says nothing is counted here
+		// a resolver that fails says why. A refresh may end with nobody looking, so a throw that says nothing is counted here
 		if (call.refresh && why.code === null) stats.fault++;
 		finish(call, { why });
 	}
@@ -537,8 +541,6 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 			info,
 			isolated,
 			refresh,
-			// a client's query waits, or has waited, for it
-			joined: false,
 			strict,
 			zones,
 			address,
@@ -714,7 +716,6 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 			}
 			waiter.call = call;
 			call.waiters.add(waiter);
-			if (!isolated) call.joined = true;
 			// give up at the deadline, or sooner with a stale answer to send (section 8.3 step 2). Whether there was a copy when
 			// the query began sets the timer; what is sent is looked up in the cache when it fires (section 21.6)
 			let wait = deadline - now;
@@ -740,10 +741,10 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 		const counted = keyOf(client);
 		const own = !client.internal && (refreshPerAddress.get(counted) ?? 0) >= REFRESH_CLIENT_LIMIT;
 		if (own || refreshes.size >= REFRESH_LIMIT || open.size * 2 >= current.pending.total) {
-			prefetch().skipped++;
+			stats.prefetch.skipped++;
 			return;
 		}
-		prefetch().started++;
+		stats.prefetch.started++;
 		startCall(args, false, counted, true);
 	}
 
@@ -777,8 +778,8 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 		/**
 		 * What is open: calls in a place, every call a client started, isolated calls, lookups waiting (those and the ones that
 		 * joined a client's call), queries waiting, and how many keys (`network`) have queries (`addresses`) or calls (`starters`).
-		 * While refreshes run, `refresh` has how many there are and how many keys have them; `calls` counts those in a place too.
-		 * @returns {{ calls: number, open: number, isolated: number, lookups: number, waiting: number, addresses: number, starters: number }}
+		 * `refresh` has how many refreshes run and how many keys have them; `calls` counts those in a place too.
+		 * @returns {{ calls: number, open: number, isolated: number, lookups: number, waiting: number, addresses: number, starters: number, refresh: { calls: number, starters: number } }}
 		 */
 		size() {
 			return {
@@ -789,7 +790,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 				waiting,
 				addresses: perAddress.size,
 				starters: openPerAddress.size,
-				...(refreshes.size > 0 ? { refresh: { calls: refreshes.size, starters: refreshPerAddress.size } } : {})
+				refresh: { calls: refreshes.size, starters: refreshPerAddress.size }
 			};
 		},
 

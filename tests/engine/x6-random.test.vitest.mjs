@@ -182,9 +182,9 @@ async function play(plan, early, fault = null) {
 	down = false;
 	await release((call) => !call.begun.over);
 	const size = seen.misses.size();
-	check(Object.values(size).every((count) => count === 0) && api.counters().pending.now === 0, `counts at the end: ${JSON.stringify(size)}`);
+	check([...Object.values({ ...size, refresh: 0 }), ...Object.values(size.refresh)].every((count) => count === 0) && api.counters().pending.now === 0, `counts at the end: ${JSON.stringify(size)}`);
 	check(api.counters().fault === 0, "a fault");
-	const prefetch = api.counters().prefetch ?? { started: 0, failed: 0, skipped: 0 };
+	const prefetch = api.counters().prefetch;
 	check(prefetch.started === counts.refreshes, `started ${prefetch.started}, seen ${counts.refreshes}`);
 	seen.refresh = null;
 	api.engine.close();
@@ -198,7 +198,8 @@ describe("early refresh against a model", () => {
 		let compared = 0;
 		for (let seed = 1; seed <= 300; seed++) {
 			const plan = script(seed);
-			expect(plan.repeated, `seed ${seed}: the generator repeats`).toBe(0);
+			// two equal numbers among a thousand of 32 bits happen by chance; a generator that repeats gives many
+			expect(plan.repeated, `seed ${seed}: the generator repeats`).toBeLessThan(3);
 			const early = await play(plan, true);
 			const without = await play(plan, false);
 			expect(early.problems, `seed ${seed} with`).toEqual([]);

@@ -25,13 +25,23 @@ import { createCache } from "../../src/lib/engine/cache.mjs";
 import { createReply } from "../../src/lib/engine/reply.mjs";
 import { readPolicy } from "../../src/lib/engine/policy.mjs";
 import { createClock } from "../helpers/clock.mjs";
-import { CLASS, TYPE, ask, cacheKey, good, make, settled, soa, wire } from "../helpers/miss-env.mjs";
+import { CLASS, TYPE, ask, cacheKey, good, make as envOf, settled, soa, wire } from "../helpers/miss-env.mjs";
 import { a, zeroStats } from "../helpers/reply-fixtures.mjs";
 import { CORE, classifyBy } from "../helpers/engine-env.mjs";
 import { lan } from "../helpers/s7b-env.mjs";
 import { make as engineOf } from "../helpers/x6-env.mjs";
 
 const named = (i) => `n${i}.example.net.`;
+
+/** The counters with those of early refresh, whatever the shared fixture has. */
+const counters = () => ({ ...zeroStats(), prefetch: { started: 0, failed: 0, skipped: 0 } });
+
+/** A `miss-env` with those counters. */
+function make(policy) {
+	const env = envOf(policy);
+	env.stats.prefetch = counters().prefetch;
+	return env;
+}
 
 /** What `refresh` takes for a question of this client. */
 function argsOf(env, { name = named(0), from = "10.0.10.50", internal = false, strict = 0, ...more } = {}) {
@@ -54,7 +64,7 @@ function argsOf(env, { name = named(0), from = "10.0.10.50", internal = false, s
 const keep = (env, name, ttl = 100) => env.cache.put(argsOf(env, { name }).key, { name, type: TYPE.A, class: CLASS.IN, view: "lan", lan: true, route: null, dnssec: false, unchecked: false }, good("10.0.10.7", ttl, name), { zones: env.zones });
 
 describe("the counts of refreshes (brief points 2 and 3)", () => {
-	const zero = { calls: 0, open: 0, isolated: 0, lookups: 0, waiting: 0, addresses: 0, starters: 0 };
+	const zero = { calls: 0, open: 0, isolated: 0, lookups: 0, waiting: 0, addresses: 0, starters: 0, refresh: { calls: 0, starters: 0 } };
 
 	it("a refresh is counted apart, and given back once", async () => {
 		const env = make();
@@ -95,7 +105,7 @@ describe("the counts of refreshes (brief points 2 and 3)", () => {
 			keep(env, named(0));
 			env.miss.refresh(argsOf(env));
 			expect(env.calls.length).toBe(1);
-			expect(env.stats.prefetch).toBeUndefined();
+			expect(env.stats.prefetch).toEqual({ started: 0, failed: 0, skipped: 0 });
 		});
 	}
 
@@ -138,6 +148,77 @@ describe("the counts of refreshes (brief points 2 and 3)", () => {
 		expect(got.entry.answer.answers[0].ttl).toBe(0);
 		expect(env.cache.live(argsOf(env).key)).toBe(true);
 		expect(env.stats.prefetch).toEqual({ started: 1, failed: 1, skipped: 0 });
+		expect(env.miss.size()).toEqual(zero);
+	});
+
+	/** An answer for `named(0)` that is cut at a name of ours, and an entry with it that holds only while `stop` says so. */
+	const TARGET = "t.example.org.";
+	const cut = (ttl) => ({ rcode: 0, answers: [{ name: named(0), type: TYPE.CNAME, class: CLASS.IN, ttl, data: { target: TARGET } }], authorities: [], authenticated: false, next: TARGET });
+	const keepCut = (env) => env.cache.put(argsOf(env).key, { name: named(0), type: TYPE.A, class: CLASS.IN, view: "lan", lan: true, route: null, dnssec: false, unchecked: false }, cut(100), { zones: env.zones, stop: () => true });
+	/** Three uses of the entry for `named(0)`: whether each finds it due. */
+	const uses = (env) => [1, 2, 3].map(() => env.cache.hit(argsOf(env).key, true));
+
+	for (const [what, end, status] of [
+		["an answer that is not worth keeping", (call) => call.done(cut(0)), "ok"],
+		["a failure", (call) => call.fail("unreachable"), "failed"]
+	]) {
+		it(`a client the entry does not hold for joins a refresh that brings ${what}: the entry stays, and is left alone for a while`, async () => {
+			const env = make();
+			keepCut(env);
+			env.clock.advance(95_000);
+			env.miss.refresh(argsOf(env, { stop: () => true }));
+			const waits = ask(env, { name: named(0), stop: () => false, zones: {} });
+			expect(env.calls.length).toBe(1);
+			end(env.calls[0]);
+			expect((await waits).status).toBe(status);
+			expect(env.cache.live(argsOf(env).key)).toBe(true);
+			expect(uses(env)).toEqual([false, false, false]);
+			expect(env.stats.prefetch).toEqual({ started: 1, failed: 1, skipped: 0 });
+			expect(env.stats.fault).toBe(0);
+			expect(env.miss.size()).toEqual(zero);
+		});
+	}
+
+	it("a lookup that joins a refresh which brings too much: it fails, and no fault is counted", async () => {
+		const env = make();
+		keepCut(env);
+		env.miss.refresh(argsOf(env, { stop: () => true }));
+		const waits = ask(env, { name: named(0), isolated: true, stop: () => false, zones: {} });
+		env.calls[0].done({ ...good(), answers: Array.from({ length: 12000 }, (_, i) => a(named(0), `10.0.${(i >> 8) & 255}.${i & 255}`, 100)) });
+		expect((await waits).status).toBe("failed");
+		expect(env.stats.fault).toBe(0);
+		expect(env.cache.live(argsOf(env).key)).toBe(true);
+	});
+
+	it("a refresh that lost its place and then fails puts no mark on the entry there is now", async () => {
+		const env = make();
+		keep(env, named(0), 2);
+		env.miss.refresh(argsOf(env));
+		env.clock.advance(2500);
+		const waits = ask(env, { name: named(0), strict: 1 });
+		env.calls[1].done(good("10.0.10.9", 12, named(0)));
+		await waits;
+		env.calls[0].fail("unreachable");
+		await settled();
+		env.clock.advance(8000);
+		expect(uses(env)).toEqual([false, false, true]);
+	});
+
+	it("a cache that throws at the end of a refresh: one fault, and the entry is left alone for a while", async () => {
+		const env = make();
+		keep(env, named(0));
+		env.clock.advance(95_000);
+		const real = env.cache.keeps;
+		env.cache.keeps = () => {
+			throw new Error("boom");
+		};
+		env.miss.refresh(argsOf(env));
+		env.calls[0].done(good("10.0.10.9", 100, named(0)));
+		await settled();
+		env.cache.keeps = real;
+		expect(env.stats.fault).toBe(1);
+		expect(env.stats.prefetch).toEqual({ started: 1, failed: 1, skipped: 0 });
+		expect(uses(env)).toEqual([false, false, false]);
 		expect(env.miss.size()).toEqual(zero);
 	});
 });
@@ -192,11 +273,29 @@ describe("the limits (Z7)", () => {
 			api.engine.close();
 		}
 	});
+
+	it("a reply that the rate limiter drops sets nothing off", async () => {
+		const api = await engineOf({ views: classifyBy({}), policy: { rrl: { rate: 1, window: 5, slip: 0 } } });
+		await api.fill();
+		for (const at of [10, 89.9]) {
+			api.to(at);
+			expect(api.hit()).toBe("10.0.20.1");
+		}
+		// due by now, but the second reply within a second
+		api.to(90);
+		expect(api.hit()).toBe(null);
+		expect(api.counters().dropped.limited).toBe(1);
+		expect(api.calls.length).toBe(1);
+		api.to(95);
+		expect(api.hit()).toBe("10.0.20.1");
+		expect(api.calls.length).toBe(2);
+		api.engine.close();
+	});
 });
 
 describe("a throw in a refresh (Z9)", () => {
 	const misses = ({ resolve, network }) => {
-		const stats = zeroStats();
+		const stats = counters();
 		const clock = createClock();
 		const policy = readPolicy();
 		const reply = createReply({ wire, stats });
