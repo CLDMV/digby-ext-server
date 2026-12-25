@@ -54,7 +54,7 @@ const CLIENTS = ["10.0.10.50", "10.0.10.51", "10.0.11.50", "10.0.11.51", "10.0.1
 
 /** The zones there can be: the forward zone, and primary zones over some of the names. */
 const COVERS = [[], [0], [1, 2], [0, 3]];
-const INDEXES = COVERS.map((covers) => indexOf([routed("corp.example.com.", "forward", { views: ["lan"] }), ...covers.map((k) => hosted(NAMES[k], { [NAMES[k]]: host(`10.0.99.${k}`) }))]));
+const INDEXES = COVERS.map((covers) => indexOf([routed("corp.example.com.", "forward", { views: ["lan", "guest"] }), ...covers.map((k) => hosted(NAMES[k], { [NAMES[k]]: host(`10.0.99.${k}`) }))]));
 
 /** What one seed does, the same with and without early refresh. */
 function script(seed) {

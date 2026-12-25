@@ -27,15 +27,18 @@ import { make, lives } from "../helpers/x6-env.mjs";
 /** `10.0.10.x` is on the LAN, `10.0.11.x` outside, `10.0.12.x` outside but in the LAN's view. */
 const views = Object.freeze({ version: 1, classify: (address) => (address.startsWith("10.0.11.") ? OUT : address.startsWith("10.0.12.") ? OUT_SAME : LANC) });
 const WHERE = ["10.0.10.50", "10.0.11.50", "10.0.12.50"];
-const ASKED = "www.corp.example.com.";
+/** A name the forward zone takes, and one that goes the public way: two routes. */
+const ASKED = ["www.corp.example.com.", "www.example.net."];
 
-/** Every mix of where a client is, DO and CD. */
+/** Every mix of where a client is, the route, DO and CD. */
 const CLIENTS = WHERE.flatMap((address) =>
-	[false, true].flatMap((dnssecOk) => [false, true].map((cd) => ({ label: `${address} DO=${dnssecOk} CD=${cd}`, source: { address, port: 40000 }, over: { name: ASKED, edns: edns({ dnssecOk }), cd } })))
+	ASKED.flatMap((name) =>
+		[false, true].flatMap((dnssecOk) => [false, true].map((cd) => ({ label: `${address} ${name} DO=${dnssecOk} CD=${cd}`, source: { address, port: 40000 }, over: { name, edns: edns({ dnssecOk }), cd } })))
+	)
 );
 
-/** A forward zone for the LAN view alone, so that there are two routes, and a zone that only the LAN may know of. */
-const zones = () => [routed("corp.example.com.", "forward", { views: ["lan"] }), hosted("private.example.org.", { "h.private.example.org.": host("10.0.40.1") }, { hidden: true })];
+/** A forward zone for both views, and a zone that only the LAN may know of. */
+const zones = () => [routed("corp.example.com.", "forward", { views: ["lan", "guest"] }), hosted("private.example.org.", { "h.private.example.org.": host("10.0.40.1") }, { hidden: true })];
 
 /** What a call may do: what the resolver is told, and whether it stops at a name only the LAN may know of. */
 const rights = ({ question, options }) => ({
@@ -74,12 +77,12 @@ describe("Z5 the question carries the rights of the client who set it off", () =
 		});
 	}
 
-	it("the twelve are not all alike: the routes, the views and what they may know differ", async () => {
+	it("the twenty-four are not all alike: the routes, the views and what they may know differ", async () => {
 		const api = await make({ views, zones: zones() });
 		for (const client of CLIENTS) await once(api, client.over, client.source);
 		const different = new Set(api.calls.map((call) => JSON.stringify(rights(call))));
-		// three places, DO and CD: nothing else tells two of them apart
-		expect(different.size).toBe(12);
+		// three places, two routes, DO and CD: nothing else tells two of them apart
+		expect(different.size).toBe(24);
 		expect(new Set(api.calls.map((call) => rights(call).route)).size).toBe(2);
 		expect(new Set(api.calls.map((call) => rights(call).private)).size).toBe(2);
 	});
