@@ -123,6 +123,7 @@ function begin(context, wire) {
 	offs.push(...jobs.map((job) => () => job.cancel()));
 
 	context.commands.register("server.stats", self.server.status);
+	context.commands.register("server.lookup", self.server.lookup);
 	context.commands.register("server.cache.flush", self.server.cache.flush);
 	context.commands.register("server.cache.dump", self.server.cache.dump);
 }

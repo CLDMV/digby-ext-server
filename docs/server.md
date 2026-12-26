@@ -240,6 +240,7 @@ The server makes its engine when it starts. Without a resolver every question th
 | Command | Answers | Who may run it |
 |---|---|---|
 | `server.stats` | the state of the engine, and `policy: { source, error, current }` | signed-in people |
+| `server.lookup` | what a device, or a view, would be answered for a name now; see [Looking a name up](#looking-a-name-up) | signed-in people; `source` and `elapsed` for administrators only |
 | `server.cache.flush` | `{ removed, displaced }`; takes `{ name, view, below }`, and empties everything without them. A name may be written with or without the last dot; one that isn't a domain name is `BAD_NAME`, and an argument that isn't such an object, or has another key, is `BAD_ARGUMENT` | administrators whose key may write. A read-only one is refused `read-only` |
 | `server.cache.dump` | one page of what is kept, `{ entries, next }`; takes `{ after, limit }` | administrators, read-only ones included. It shows what clients looked up |
 
@@ -258,9 +259,50 @@ The policy is one record, `server-policy`, written by administrators. No record 
 - **A stored record that no longer passes,** or one that can't be read, changes nothing: the policy in force stays, `status().policy.error` names the field, one warning is logged, and it is read again every 5 seconds. After a restart there is no policy in force to keep: **the defaults run until the record can be used**, which may be looser than what you chose, and `policy.source` is `default` beside the error.
 - **`policy.current`** is true when the engine runs what the record said at the last look. It is false until the first read has ended, while a change is being read, and as long as there is an error.
 
+## Looking a name up
+
+`server.lookup` answers what Digby would tell a device that asked now, and why.
+
+```js
+await self.server.lookup({ name: "www.example.com", type: "A", client: "10.0.10.50", listener: "lan" })
+{
+	question: { name: "www.example.com.", type: "A" },
+	view: "lan", lan: true, recursion: true,
+	rcode: "NOERROR", flags: ["qr", "aa", "rd", "ra"],
+	answers: ["www.example.com. 3600 IN A 10.0.10.20"], authorities: [], additionals: [],
+	source: "zone", zone: "example.com.", steps: [{ name: "www.example.com.", found: "data", zone: "example.com." }],
+	error: null, size: 60, truncated: false, elapsed: 0.2
+}
+```
+
+| Input | Meaning |
+|---|---|
+| `name`, `type` | what is asked. A type that isn't asked of a server (a zone transfer, `OPT`, `TSIG`) is `BAD_TYPE` |
+| `client`, `listener` | whose eyes: the address is classified the way a packet's is |
+| `view` | that view instead. Whether it counts as your own network then comes from `client`, or from the view's `internal` without one |
+| `recurse` | the RD bit, `true` unless said |
+| `dnssec` | the DO bit, `false` unless said |
+| `transport` | `"udp"` (the default) or `"tcp"`, which decides `truncated` |
+
+One of `client` and `view` is needed. The device played sends EDNS with the server's own size, so `size` counts the 11 octets of that record. A truncated answer is shown whole, with `truncated: true`.
+
+**It leaves no trace.** A lookup counts in no statistic and no rate limit, doesn't mark a kept answer as used or bring on an early refresh, and keeps nothing: a server it asks for itself gets a call that no device's question joins and whose answer is not stored. It does use what is already kept, and waits for a call that a device's question has under way. At most 20 lookups ask servers at once; the next one is `BUSY`.
+
+**Seeing what another view sees is intended,** private names included. Where an answer came from and how long it took are told to administrators only, since "from the cache" says that somebody looked the name up.
+
+| Refusal | When |
+|---|---|
+| `BAD_REQUEST` | neither `client` nor `view`, an address that isn't one, or a field it doesn't take |
+| `BAD_NAME`, `BAD_TYPE`, `UNKNOWN_VIEW` | that field is wrong |
+| `NOT_READY` | the server isn't running, or has no views and zones yet |
+| `BUSY` | 20 lookups are already asking servers |
+| `READ_ONLY` | the installation may send nothing. An expired answer is not given; an administrator is told that there is one |
+
+Don't call it from inside an action that holds the write gate: rummage sends nothing from there.
+
 ## Checking by hand
 
-The commands to check a running server with are in [Commands](#commands).
+The commands to check a running server with are in [Commands](#commands), and `server.lookup` above shows what a device would get.
 
 ## Contributes
 

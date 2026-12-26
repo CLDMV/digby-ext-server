@@ -28,6 +28,10 @@
  * each is checked with `cache.check` and the zones of now before every use. So a reply is the one a new question would get at that
  * moment if the cache held those answers, and it is never made from two versions of the zones. There is no `await` between the start of a
  * run and the `send` or `fetch` that ends it.
+ *
+ * `lookup` (slice S10) is an administrator's question of what a device would be answered. It runs the same way as a packet, and
+ * differs in what the query carries: `look` (whose eyes), counters and a reply maker whose numbers nobody reads, and `told`, which
+ * takes what a packet would be sent. It leaves nothing behind: no limit, no count, no use of the memory, no call anybody joins.
  */
 
 import { clientKey, parseAddress } from "./address.mjs";
@@ -105,6 +109,56 @@ function kept(data) {
 
 /** The types and classes no question can be about: TKEY, TSIG's neighbours MAILB and MAILA (row 13). */
 const NOT_IMPLEMENTED = new Set([249, 250, 253, 254]);
+
+/** The rcode that refuses a question for a type which is not one to ask a server, or null. */
+function refusedType(type) {
+	if (type === TYPE_AXFR || type === TYPE_IXFR) return REFUSED;
+	if (type === TYPE_OPT) return FORMERR;
+	return NOT_IMPLEMENTED.has(type) ? NOTIMP : null;
+}
+
+/** The header of a query, from its octets. */
+const headerOf = (data) => ({ id: (data[0] << 8) | data[1], opcode: (data[2] >>> 3) & 0xf, rd: (data[2] & 1) !== 0 });
+
+/** The one place a code gets its text; a code the table does not know keeps the text it came with. */
+const worded = (error) => ({ code: error.code, text: extendedText(error.code) ?? error.text ?? "" });
+
+/** The header flags of a reply, by name, in the order they are usually written. */
+const FLAGS = Object.freeze([["qr", 2, 0x80], ["aa", 2, 0x04], ["tc", 2, 0x02], ["rd", 2, 0x01], ["ra", 3, 0x80], ["ad", 3, 0x20], ["cd", 3, 0x10]]);
+const flagsIn = (bytes) => FLAGS.filter(([, at, bit]) => (bytes[at] & bit) !== 0).map(([name]) => name);
+
+/** A refusal of `lookup`: the leaf makes the answer of it. */
+const lookupError = (code, message, more = {}) => Object.assign(new Error(message), { code, ...more });
+const notReady = () => lookupError("NOT_READY", "the server isn't running, or has no views and zones yet", { field: "server" });
+
+/**
+ * What a client classifies as under a views snapshot.
+ * @param {object} views
+ * @param {string} text - the client's address
+ * @param {string|null} listener
+ * @returns {object} `{ view, recursion, internal, isLan }`
+ */
+function classified(views, text, listener) {
+	const client = views.classify(text, listener);
+	if (client === null || typeof client !== "object" || typeof client.view !== "string") {
+		throw Object.assign(new Error("classify gave no view"), { code: "BAD_CLASSIFY" });
+	}
+	return client;
+}
+
+/**
+ * Put into a query what its decoded message says.
+ * @param {object} q
+ * @param {object} message
+ */
+function read(q, message) {
+	q.message = message;
+	const edns = message.edns ?? null;
+	q.edns = edns;
+	q.dnssec = edns !== null && edns.dnssecOk === true;
+	q.adQuery = message.flags.ad === true;
+	q.cdQuery = message.flags.cd === true;
+}
 const NOT_READY = Object.freeze({ code: 14 });
 const ERROR_NAME = "";
 
@@ -221,7 +275,7 @@ function refuse(message, field) {
  * @param {object} [args.log]
  * @param {object} [args.misses] - replaces the misses, for tests
  * @param {(stats: object) => object} [args.bodies] - makes the store of bodies for a generation, for tests that watch it
- * @returns {{ open: Function, configure: Function, status: Function, cache: { flush: Function, dump: Function }, close: Function }}
+ * @returns {{ open: Function, lookup: Function, configure: Function, status: Function, cache: { flush: Function, dump: Function }, close: Function }}
  */
 export function createEngine({ wire, snapshots, resolve = null, own = null, policy, clock, timers, random, log, misses: injected, bodies: makeBodies = (counters) => createBodies({ stats: counters }) } = {}) {
 	if (wire === null || typeof wire !== "object") throw refuse("createEngine needs the wire surface", "wire");
@@ -233,6 +287,9 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 	let current = readPolicy(policy ?? {});
 	const stats = createStats();
 	const reply = createReply({ wire, stats });
+	// what a lookup counts, and what it makes its octets with: counters nobody reads
+	const spare = createStats();
+	const spareReply = createReply({ wire, stats: spare });
 	const limiter = createLimiter({ clock, policy: current });
 	const OPTION_PADDING = wire.constants.edns.option().PADDING;
 	const cookies = createCookies({ random, clock });
@@ -281,10 +338,7 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 		const key = listener === null ? text : `${text}|${listener}`;
 		let client = g.clients.get(key);
 		if (client !== undefined) return client;
-		client = g.views.classify(text, listener);
-		if (client === null || typeof client !== "object" || typeof client.view !== "string") {
-			throw Object.assign(new Error("classify gave no view"), { code: "BAD_CLASSIFY" });
-		}
+		client = classified(g.views, text, listener);
 		if (g.clients.size >= MAX_CLIENTS) g.clients.delete(g.clients.keys().next().value);
 		g.clients.set(key, client);
 		return client;
@@ -350,9 +404,8 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 	 */
 	function tailFor(q, error, extended) {
 		if (q.edns === null) return null;
-		// the one place a code gets its text; a code the table does not know keeps the text it came with
-		if (error) error = { code: error.code, text: extendedText(error.code) ?? error.text ?? "" };
-		return reply.tail({
+		if (error) error = worded(error);
+		return q.reply.tail({
 			dnssec: q.dnssec,
 			cookie: q.cookieOut !== null,
 			keepalive: q.keepalive && q.channel.facts.keepalive ? Math.floor(current.tcp.idle / 100) : null,
@@ -407,12 +460,13 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 
 	/**
 	 * A body for an answer too large to encode, or one that could not be encoded: SERVFAIL, no records (section 7.3).
+	 * @param {object} q
 	 * @param {object} question
 	 * @param {object} result
 	 * @returns {object}
 	 */
-	function servfailBody(question, result) {
-		return reply.body(question, {
+	function servfailBody(q, question, result) {
+		return q.reply.body(question, {
 			rcode: SERVFAIL,
 			aa: false,
 			ad: false,
@@ -427,6 +481,7 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 
 	/**
 	 * Put a made answer into octets, and keep it when the zones made all of it.
+	 * @param {object} q
 	 * @param {object} g
 	 * @param {string} key
 	 * @param {object} question
@@ -434,15 +489,15 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 	 * @param {boolean} store
 	 * @returns {object} the body
 	 */
-	function encodeBody(g, key, question, result, store) {
+	function encodeBody(q, g, key, question, result, store) {
 		let body;
 		try {
-			body = reply.body(question, result);
+			body = q.reply.body(question, result);
 		} catch {
-			stats.fault++;
+			q.stats.fault++;
 			body = null;
 		}
-		if (body === null) body = servfailBody(question, result);
+		if (body === null) body = servfailBody(q, question, result);
 		if (store && result.keep) g.bodies.set(key, body, result.keep);
 		return body;
 	}
@@ -450,7 +505,8 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 	const hasRecords = (result) => result.answers.length + result.authorities.length + result.additionals.length > 0;
 
 	/**
-	 * Limit, build and send the answer to a question, from a stored body or a result.
+	 * The octets of the answer to a question, from a stored body or a result: everything between the body and `join`. No limit is
+	 * asked and nothing is sent.
 	 * @param {object} q
 	 * @param {object} g
 	 * @param {object} client
@@ -460,41 +516,89 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 	 * @param {object|null} result - what `answer` made, when nothing was stored
 	 * @param {boolean} store - whether a body made here may be kept
 	 * @param {{ age: number }|null} [ttl] - for a stored body of the cache: by how much its TTLs are lowered
+	 * @returns {{ bytes: Uint8Array, tail: Uint8Array|null, body: object|null, rcode: number, source: string, error: object|null, truncated: boolean }}
+	 */
+	function made(q, g, client, key, question, stored, result, store, ttl = null) {
+		const src = stored ?? result;
+		const flags = { ra: client.recursion === true, ad: false, cd: false };
+		const first = q.message.questions[0];
+		let body = stored;
+		if (body === null && !(!hasRecords(result) && (result.rcode === SERVFAIL || result.rcode === REFUSED))) body = encodeBody(q, g, key, question, result, store);
+		const rcode = body === null ? result.rcode : body.rcode;
+		const source = rcode === SERVFAIL ? "none" : src.source;
+		const error = (rcode !== REFUSED && (body === null ? result.error : body.error)) || null;
+		const tail = tailFor(q, error, 0);
+		q.builtin = src.builtin === true;
+		let bytes;
+		let truncated = false;
+		if (body === null) {
+			bytes = q.reply.error({ query: q.data, header: q.header, question: first, rcode, flags, tail, cookie: q.cookieOut });
+		} else {
+			flags.ad = body.ad === true && (q.dnssec || q.adQuery);
+			flags.cd = q.cdQuery && (source === "resolver" || source === "cache" || source === "stale");
+			const limit = q.reply.limit({ transport: q.channel.transport, client: q.edns === null ? null : q.edns.udpSize, own: current.edns.size });
+			({ bytes, truncated } = q.reply.join({ query: q.data, header: q.header, body, tail, cookie: q.cookieOut, flags, ttl, limit }));
+		}
+		return { bytes, tail, body, rcode, source, error, truncated };
+	}
+
+	/**
+	 * What `lookup` answers, from what a packet would be sent.
+	 * @param {object} client
+	 * @param {object} question
+	 * @param {object} result
+	 * @param {object} out - of `made`
+	 * @returns {object}
+	 */
+	function toldOf(client, question, result, out) {
+		// a body that carries no records stands for a result whose records could not be put into octets
+		const { records } = out.body ?? {};
+		const shown = records !== undefined && records.answers + records.authorities + records.additionals > 0;
+		const section = (name) => (shown ? [...result[name]] : []);
+		return {
+			question: { name: question.name, type: question.type },
+			view: client.view,
+			lan: client.isLan === true,
+			recursion: client.recursion === true,
+			rcode: out.rcode,
+			flags: flagsIn(out.bytes),
+			answers: section("answers"),
+			authorities: section("authorities"),
+			additionals: section("additionals"),
+			source: out.source,
+			zone: result.zone,
+			steps: result.steps.map((step) => ({ ...step })),
+			error: out.error === null ? null : worded(out.error),
+			size: out.bytes.length,
+			truncated: out.truncated
+		};
+	}
+
+	/**
+	 * Limit, build and send the answer to a question; for a lookup, only build it. The arguments are those of `made`.
 	 */
 	function finish(q, g, client, key, question, stored, result, store, ttl = null) {
+		if (q.look !== null) {
+			q.told = toldOf(client, question, result, made(q, g, client, key, question, stored, result, store, ttl));
+			return;
+		}
 		const src = stored ?? result;
 		const verdict = limited(q, src.limit, client.internal === true);
 		if (verdict === "drop") {
 			stats.dropped.limited++;
 			return;
 		}
-		const flags = { ra: client.recursion === true, ad: false, cd: false };
-		const first = q.message.questions[0];
 		if (verdict === "slip") {
 			stats.truncated.limited++;
 			const tail = tailFor(q, null, 0);
-			const bytes = reply.error({ query: q.data, header: q.header, question: first, rcode: src.rcode, flags, tail, cookie: q.cookieOut, tc: true });
+			const flags = { ra: client.recursion === true, ad: false, cd: false };
+			const bytes = reply.error({ query: q.data, header: q.header, question: q.message.questions[0], rcode: src.rcode, flags, tail, cookie: q.cookieOut, tc: true });
 			if (src.aa) bytes[2] |= 0x04;
 			deliver(q, bytes, tail, src.rcode, src.source, false);
 			return;
 		}
-		let body = stored;
-		if (body === null && !(!hasRecords(result) && (result.rcode === SERVFAIL || result.rcode === REFUSED))) body = encodeBody(g, key, question, result, store);
-		const rcode = body === null ? result.rcode : body.rcode;
-		const error = body === null ? result.error : body.error;
-		const source = rcode === SERVFAIL ? "none" : src.source;
-		const tail = tailFor(q, error && rcode !== REFUSED ? error : null, 0);
-		q.builtin = src.builtin === true;
-		let bytes;
-		if (body === null) {
-			bytes = reply.error({ query: q.data, header: q.header, question: first, rcode, flags, tail, cookie: q.cookieOut });
-		} else {
-			flags.ad = body.ad === true && (q.dnssec || q.adQuery);
-			flags.cd = q.cdQuery && (source === "resolver" || source === "cache" || source === "stale");
-			const limit = reply.limit({ transport: q.channel.transport, client: q.edns === null ? null : q.edns.udpSize, own: current.edns.size });
-			bytes = reply.join({ query: q.data, header: q.header, body, tail, cookie: q.cookieOut, flags, ttl, limit }).bytes;
-		}
-		deliver(q, bytes, tail, rcode, source, true);
+		const out = made(q, g, client, key, question, stored, result, store, ttl);
+		deliver(q, out.bytes, out.tail, out.rcode, out.source, true);
 	}
 
 	/**
@@ -508,7 +612,7 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 			recurse: q.header.rd,
 			dnssec: { wanted: q.dnssec, unchecked: q.cdQuery },
 			minimal: current.any.minimal,
-			stats,
+			stats: q.stats,
 			failure: current.cache.failure
 		};
 	}
@@ -536,19 +640,20 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 	/**
 	 * The part a query has, or gets from the cache, for one question that leaves the zones (steps 10 and 11 of section 2), checked against
 	 * the zones of this run. A stale part gives way to a fresh entry.
+	 * @param {boolean} touch - false for a lookup: the entry is not marked as just used, and nothing is written into it
 	 * @param {Map<string, object>} parts
 	 * @param {string} key - the cache key
 	 * @param {{ zones: object, address: Function, stop: Function }} query - this run's own
 	 * @returns {object|null}
 	 */
-	function partFor(parts, key, query) {
+	function partOver(touch, parts, key, query) {
 		let part = parts.get(key) ?? null;
 		if (part !== null && !cache.check(part, query)) {
 			parts.delete(key);
 			part = null;
 		}
 		if (part !== null && !part.stale) return part;
-		const entry = cache.fresh(key, query);
+		const entry = cache.fresh(key, touch ? query : { ...query, touch });
 		if (entry === null) return part;
 		part = partOf(entry, false, false);
 		parts.set(key, part);
@@ -574,6 +679,15 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 	}
 
 	/**
+	 * The two ends of a lookup's call that are refusals, not answers: a packet's query never gets them.
+	 * @param {object} out - of `misses.fetch`
+	 */
+	function refuseLookup(out) {
+		if (out?.status === "busy") throw lookupError("BUSY", "too many lookups are asking servers already");
+		if (out?.code === "read-only") throw lookupError("READ_ONLY", out.message ?? "nothing may be sent", { cached: out.cached });
+	}
+
+	/**
 	 * Wait for a call, put what it brought into the query, and run the query again from the top. Nothing else happens here.
 	 * @param {object} q
 	 * @param {string} key
@@ -583,7 +697,11 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 	 */
 	function wait(q, key, strict, call) {
 		return call.then((out) => {
-			if (closed) return undefined;
+			if (closed) {
+				if (q.look !== null) throw notReady();
+				return undefined;
+			}
+			if (q.look !== null) refuseLookup(out);
 			if (out?.status === "ok" || out?.status === "stale") q.parts.set(key, partOf(out.entry, out.status === "stale", true));
 			else q.failure = { key, strict, zones: out?.zones ?? null, error: out?.error ?? null };
 			return route(q, now());
@@ -606,7 +724,8 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 		const options = optionsOf(q);
 		const parts = (q.parts ??= new Map());
 		for (const part of parts.values()) part.used = false;
-		const address = (host, from) => zoneAddress(index, client, host, from, stats);
+		const address = (host, from) => zoneAddress(index, client, host, from, q.stats);
+		const partFor = (held, name, how) => partOver(q.look === null, held, name, how);
 		let result = first;
 		let last = null;
 		let stale = false;
@@ -618,17 +737,17 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 			key: name,
 			question: pending.question,
 			route: handedOut(index, client, pending.route),
-			client: { view: client.view, isLan: client.isLan, internal: client.internal === true, address: textOf(q.addr) },
+			client: { view: client.view, isLan: client.isLan, internal: client.internal === true, address: q.addr === null ? null : textOf(q.addr) },
 			strict: index.strict,
 			zones: index,
 			dnssec: options.dnssec,
 			stop,
 			address,
-			isolated: false
+			isolated: q.look !== null
 		});
 		// the cache had a fresh answer and it is used: count that, and note a refresh that is due. Without RD nothing is ever asked
 		const used = (name, pending, stop) => {
-			if (q.header.rd === true && due(q, name)) again.push(asking(name, pending, stop));
+			if (q.look === null && q.header.rd === true && due(q, name)) again.push(asking(name, pending, stop));
 		};
 		// only once the reply has been handed over (`sent` is set before the send, so a send that fails counts too)
 		const refresh = () => {
@@ -644,9 +763,10 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 		while (result.pending !== null) {
 			const { pending } = result;
 			const name = cacheKey({ view: client.view, lan: client.isLan, route: pending.route?.id ?? null, dnssec: q.dnssec, unchecked: q.cdQuery, type: question.type, name: pending.question.name });
-			const stop = (target) => stops(index, target, { lan: client.isLan, route: pending.route, type: question.type, stats });
-			// the question's own name, on the first run: where the reply would be the cache's answer whole, its octets are sent as stored
-			if (result === first && !q.waited) {
+			const stop = (target) => stops(index, target, { lan: client.isLan, route: pending.route, type: question.type, stats: q.stats });
+			// the question's own name, on the first run: where the reply would be the cache's answer whole, its octets are sent as stored.
+			// Not for a lookup: it says the steps, and making those octets counts and can push entries out
+			if (result === first && !q.waited && q.look === null) {
 				const entry = cache.fresh(name, { zones: index, address, stop });
 				if (entry !== null && whole(g, client, first, entry.answer, stop)) {
 					used(name, pending, stop);
@@ -683,7 +803,7 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 			}
 			if (!roomIn(parts)) {
 				// not `fault`, which is a mistake of ours; the counter appears with the first such answer
-				(stats.parts ??= { large: 0 }).large++;
+				(q.stats.parts ??= { large: 0 }).large++;
 				result = bare(result, SERVFAIL, null);
 				break;
 			}
@@ -715,6 +835,7 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 	 * @returns {Promise<void>|undefined}
 	 */
 	function route(q, g) {
+		if (q.look !== null) return look(q, g);
 		const { message, edns } = q;
 		q.client = null;
 		if (g.views === null) return servfail(q, null, NOT_READY);
@@ -751,9 +872,8 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 			return sendError(q, FORMERR, { client });
 		}
 		if (first.class !== CLASS_IN) return sendError(q, REFUSED, { client });
-		if (first.type === TYPE_AXFR || first.type === TYPE_IXFR) return sendError(q, REFUSED, { client });
-		if (first.type === TYPE_OPT) return sendError(q, FORMERR, { client });
-		if (NOT_IMPLEMENTED.has(first.type)) return sendError(q, NOTIMP, { client });
+		const refused = refusedType(first.type);
+		if (refused !== null) return sendError(q, refused, { client });
 
 		const question = { name: fold(first.name), type: first.type, class: first.class };
 		const rd = q.header.rd;
@@ -767,6 +887,48 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 		const result = answer(g, client, question, optionsOf(q));
 		if (result.pending !== null) return leave(q, g, client, key, question, result);
 		return finish(q, g, client, key, question, null, result, true);
+	}
+
+	/**
+	 * Whose eyes a lookup looks through: a named view, or what the client it names classifies as. With both, the view is the named
+	 * one and `isLan` the client's. Nothing is kept of it.
+	 * @param {object} q
+	 * @param {object} g
+	 * @returns {object} `{ view, recursion, internal, isLan }`
+	 */
+	function eyes(q, g) {
+		const { view, client } = q.look;
+		let seen = null;
+		if (client !== undefined) {
+			try {
+				seen = classified(g.views, client, q.channel.listener);
+			} catch (err) {
+				if (err?.code !== "BAD_ADDRESS") throw err;
+				throw lookupError("BAD_REQUEST", "client isn't an address", { field: "client" });
+			}
+		}
+		if (view === undefined) return seen;
+		const all = g.views.views ?? {};
+		if (!Object.hasOwn(all, view)) throw lookupError("UNKNOWN_VIEW", `there is no view ${String(view)}`, { field: "view" });
+		const { recursion, internal } = all[view];
+		return { view, recursion, internal, isLan: seen === null ? internal : seen.isLan };
+	}
+
+	/**
+	 * A lookup's run, the first and every one after a wait, in the place of `route`.
+	 * @param {object} q
+	 * @param {object} g
+	 * @returns {Promise<void>|undefined}
+	 */
+	function look(q, g) {
+		if (g.views === null || g.zones === null) throw notReady();
+		const client = eyes(q, g);
+		const [first] = q.message.questions;
+		const question = { name: fold(first.name), type: first.type, class: first.class };
+		// no key: nothing of a lookup is looked for in the store of bodies, or put there
+		const result = answer(g, client, question, optionsOf(q));
+		if (result.pending !== null) return leave(q, g, client, "", question, result);
+		return finish(q, g, client, "", question, null, result, false);
 	}
 
 	/**
@@ -817,7 +979,7 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 			return undefined;
 		}
 		q.addr = addr;
-		q.header = { id: (data[0] << 8) | data[1], opcode: (word >>> 11) & 0xf, rd: (word & 0x0100) !== 0 };
+		q.header = headerOf(data);
 		if (q.header.opcode !== 0) return sendError(q, NOTIMP, { question: false, tail: false });
 		let message;
 		try {
@@ -826,12 +988,8 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 			if (wire.errors.is(err)) return sendError(q, FORMERR, { question: false, tail: false });
 			throw err;
 		}
-		q.message = message;
-		const edns = message.edns ?? null;
-		q.edns = edns;
-		q.dnssec = edns !== null && edns.dnssecOk === true;
-		q.adQuery = message.flags.ad === true;
-		q.cdQuery = message.flags.cd === true;
+		read(q, message);
+		const { edns } = q;
 		if (edns !== null) {
 			let option = null;
 			for (const o of edns.options) {
@@ -867,7 +1025,7 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 		try {
 			const { data } = q;
 			if (!(data instanceof Uint8Array) || data.length < 12 || (data[2] & 0x80) !== 0) return;
-			const header = { id: (data[0] << 8) | data[1], opcode: (data[2] >>> 3) & 0xf, rd: (data[2] & 1) !== 0 };
+			const header = headerOf(data);
 			if (q.addr === null) return;
 			const verdict = limited(q, { kind: "error", name: ERROR_NAME }, q.client?.internal === true);
 			if (verdict === "drop") {
@@ -880,6 +1038,52 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 		} catch {
 			// no reply can be made: the client asks again
 		}
+	}
+
+	/**
+	 * A query as `handle` takes it: a packet's, until `lookup` says otherwise.
+	 */
+	function queryOf(channel, data, from, to) {
+		return { channel, data, from, to, sent: false, addr: null, client: null, header: null, message: null, edns: null, dnssec: false, adQuery: false, cdQuery: false, keepalive: false, padding: false, verdict: "none", back: false, cookieOut: null, deadline: null, waited: false, parts: null, counted: null, failure: null, builtin: false, look: null, stats, reply, told: null };
+	}
+
+	/**
+	 * What a client, or a view, would be answered now (section 12.3), with no trace of the question left behind.
+	 * @param {object} args
+	 * @param {string} args.name - canonical
+	 * @param {number} args.type
+	 * @param {string} [args.client] - an address
+	 * @param {string|null} [args.listener] - that the client asks on
+	 * @param {string} [args.view] - instead of the client's
+	 * @param {boolean} [args.recurse] - the RD bit
+	 * @param {boolean} [args.dnssec] - the DO bit
+	 * @param {"udp"|"tcp"} [args.transport] - for what is truncated
+	 * @returns {Promise<object>} the reply, its records as the codec decodes them
+	 * @throws {Error} with `code`: `BAD_REQUEST` (field `client`), `UNKNOWN_VIEW`, `BAD_TYPE`, `NOT_READY`, `BUSY`, `READ_ONLY`
+	 */
+	async function lookup({ name, type, client, listener = null, view, recurse = true, dnssec = false, transport = "udp" } = {}) {
+		if (closed) throw notReady();
+		if (client === undefined && view === undefined) throw lookupError("BAD_REQUEST", "lookup needs a client or a view", { field: "client" });
+		const addr = client === undefined ? null : parseAddress(client);
+		if (client !== undefined && addr === null) throw lookupError("BAD_REQUEST", "client isn't an address", { field: "client" });
+		if (refusedType(type) !== null) throw lookupError("BAD_TYPE", "that type can't be looked up", { field: "type" });
+		// the client a lookup plays has EDNS and our own size, so that it can carry an extended error and isn't cut at 512 octets
+		const data = wire.encode({
+			id: 0,
+			flags: { qr: false, opcode: 0, rd: recurse },
+			rcode: 0,
+			questions: [{ name, type, class: CLASS_IN }],
+			edns: { udpSize: current.edns.size, version: 0, dnssecOk: dnssec, z: 0, options: [] }
+		});
+		const q = queryOf({ listener, transport, facts: TRANSPORTS[transport], send: null }, data, { address: client }, null);
+		q.addr = addr;
+		q.header = headerOf(data);
+		read(q, wire.decode(data));
+		q.look = { view, client };
+		q.stats = spare;
+		q.reply = spareReply;
+		await route(q, now());
+		return q.told;
 	}
 
 	/**
@@ -900,7 +1104,7 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 		const channel = { listener, transport, facts: TRANSPORTS[transport], send };
 		return function receive(data, from, to) {
 			if (closed) return undefined;
-			const q = { channel, data, from, to, sent: false, addr: null, client: null, header: null, message: null, edns: null, dnssec: false, adQuery: false, cdQuery: false, keepalive: false, padding: false, verdict: "none", back: false, cookieOut: null, deadline: null, waited: false, parts: null, counted: null, failure: null, builtin: false };
+			const q = queryOf(channel, data, from, to);
 			try {
 				const out = handle(q);
 				if (out === undefined) return undefined;
@@ -924,6 +1128,7 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 
 	return {
 		open,
+		lookup,
 
 		/**
 		 * Replace the policy. It applies from the next query.
