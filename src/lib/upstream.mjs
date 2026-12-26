@@ -45,14 +45,19 @@ export function createUpstream({ reach, apart, now, changed = () => {} }) {
 	let surface = null;
 	let arrived = null;
 	let looked = false;
-	/** What we follow the resolver's entries for single domains with: `{ at, by, off }`, its leaves and its `own` of that time. */
+	/** What we follow the resolver's entries for single domains with: `{ at, by, off, spoke }`: its leaves and its `own` of that time,
+	 * what ends it, and whether it has said what its answers rest on. */
 	let followed = null;
 	let kept = null;
 	let told = false;
 	let toldAt = -Infinity;
 	let stopped = false;
-	/** May something of a resolver be kept? Not before it has answered, or a follow of it has failed while questions went on. */
-	let unsure = false;
+	/**
+	 * What everything kept of the resolver rests on, in its own words: it is only stored, and given to the resolver that is followed
+	 * next, which says whether that still holds. Null: nothing is kept. Empty: nobody can say, since a resolver answered that wasn't
+	 * followed, or that hasn't said it.
+	 */
+	let rests = null;
 	let missing;
 	const warned = new Set();
 
@@ -77,9 +82,9 @@ export function createUpstream({ reach, apart, now, changed = () => {} }) {
 
 	/**
 	 * Be told of the entries for single domains, once for each resolver: other leaves (it was mounted again) or another `own` (it was
-	 * started again, and gives another one each time) are another resolver. Once it follows, all that may be kept of the resolver goes:
-	 * nobody can say what changed while nobody followed, and an answer from a time without checking has no mark. An `unready` alone
-	 * says nothing of that: during an outage every question may end so, and what was kept is needed then.
+	 * started again, and gives another one each time) are another resolver. Once it follows, whatever was kept unchecked goes, since
+	 * nobody can say what changed while nobody followed. Whether the rest may stay the resolver says itself, by `rests`. An `unready`
+	 * alone says nothing of that: during an outage every question may end so, and what was kept is needed then.
 	 */
 	function follow() {
 		const found = surface;
@@ -92,19 +97,24 @@ export function createUpstream({ reach, apart, now, changed = () => {} }) {
 			say("the resolver can't be followed", error);
 		}
 		if (!can) return;
-		const told = ({ names, all }) => {
-			if (!stopped) changed(names, all === true);
+		const mine = { at: found, by: arrived, off: null, spoke: false };
+		const told = ({ names, all }, basis) => {
+			if (stopped) return;
+			// not from the one before, which may say its last word late
+			if (basis !== undefined && followed === mine) {
+				rests = basis;
+				mine.spoke = true;
+			}
+			if (names.length > 0 || all === true) changed(names, all === true);
 		};
-		const mine = { at: found, by: arrived, off: null };
 		followed = mine;
-		mine.off = new Promise((resolve) => resolve(apart(() => found.trust.follow(told)))).then(
+		mine.off = new Promise((resolve) => resolve(apart(() => found.trust.follow(told, rests)))).then(
 			(off) => {
-				if (!stopped) changed(null, unsure);
+				if (!stopped) changed(null, false);
 				return off;
 			},
 			(error) => {
 				say("the resolver can't be followed", error);
-				unsure = true;
 				// tried again at the next look
 				if (followed === mine) followed = null;
 				return null;
@@ -171,7 +181,7 @@ export function createUpstream({ reach, apart, now, changed = () => {} }) {
 		}
 		try {
 			const answer = await apart(() => found.resolve(question, options));
-			unsure = true;
+			if (!followed?.spoke) rests = "";
 			return answer;
 		} catch (error) {
 			const code = error?.code;

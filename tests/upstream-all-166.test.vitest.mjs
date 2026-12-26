@@ -15,7 +15,7 @@
 
 /**
  * @fileoverview When the upstream says that everything kept of the resolver must go (CLDMV/digby#166): what the resolver says with
- * `all`, and every follow once something of it may be kept.
+ * `all`, and what the server gives a resolver it follows anew, so that this can say it.
  */
 
 import { describe, expect, it, vi } from "vitest";
@@ -25,13 +25,14 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 /** One resolver: `own` is the same function all its life. */
 function resolver({ refuse = 0 } = {}) {
-	const r = { followers: new Set(), followed: 0, ended: 0, refuse, answer: () => ({ answers: [] }) };
+	const r = { followers: new Set(), since: [], followed: 0, ended: 0, refuse, answer: () => ({ answers: [] }) };
 	const own = () => false;
 	r.leaves = {
 		resolve: async () => r.answer(),
 		listeners: { set: async () => {}, own: () => own },
 		trust: {
-			follow: async (fn) => {
+			follow: async (fn, since) => {
+				r.since.push(since);
 				if (r.refuse-- > 0) throw new Error("not yet");
 				r.followed++;
 				r.followers.add(fn);
@@ -42,7 +43,7 @@ function resolver({ refuse = 0 } = {}) {
 			}
 		}
 	};
-	r.tell = (names) => r.followers.forEach((fn) => fn({ names }));
+	r.tell = (names, basis) => r.followers.forEach((fn) => fn({ names }, basis));
 	return r;
 }
 
@@ -58,11 +59,11 @@ function make(leaves) {
 }
 
 describe("when everything has to go", () => {
-	it("the first follow of a resolver that has answered nothing says only that the marked answers go", async () => {
+	it("the first follow says that nothing is kept, and only the marked answers go", async () => {
 		const one = resolver();
 		const world = make(one.leaves);
 		await world.look();
-		expect(world.changed).toEqual([[null, false]]);
+		expect([one.since, world.changed]).toEqual([[null], [[null, false]]]);
 	});
 
 	it("passes on what the resolver says, with and without `all`", async () => {
@@ -74,26 +75,62 @@ describe("when everything has to go", () => {
 		expect(world.changed.slice(1)).toEqual([[[], true], [["broken.example."], false]]);
 	});
 
-	it("after an answer, a resolver that was started anew takes everything with it", async () => {
+	it("gives a resolver that was started anew what the one before said last, and drops what it says", async () => {
 		const [one, two] = [resolver(), resolver()];
-		one.answer = () => ({ rcode: 0 });
 		const world = make(one.leaves);
+		await world.look();
+		one.tell([], "first");
+		one.tell(["broken.example."], "second");
 		await world.up.resolve({}, {});
-		await settle();
 		world.leaves = two.leaves;
 		await world.look();
-		expect(world.changed.at(-1)).toEqual([null, true]);
+		expect([two.since, world.changed]).toEqual([["second"], [[null, false], [["broken.example."], false], [null, false]]]);
+		two.followers.forEach((fn) => fn({ names: [], all: true }, "third"));
+		expect(world.changed.at(-1)).toEqual([[], true]);
 	});
 
-	it("says it too after a follow that failed, though no question has been answered yet", async () => {
-		const one = resolver({ refuse: 1 });
-		one.answer = () => new Promise(() => {});
+	it("drops nothing when it is only told what the answers rest on", async () => {
+		const one = resolver();
+		const world = make(one.leaves);
+		await world.look();
+		one.tell([], "first");
+		expect(world.changed).toEqual([[null, false]]);
+	});
+
+	it("takes the names of a late word of the resolver before, but not what its answers rest on", async () => {
+		const [one, two, three] = [resolver(), resolver(), resolver()];
+		const world = make(one.leaves);
+		await world.look();
+		const [late] = one.followers;
+		world.leaves = two.leaves;
+		await world.look();
+		two.tell([], "second");
+		late({ names: ["broken.example."] }, "first");
+		world.leaves = three.leaves;
+		await world.look();
+		expect(three.since).toEqual(["second"]);
+		expect(world.changed).toContainEqual([["broken.example."], false]);
+	});
+
+	it("says that nobody knows after an answer of a resolver that never said it", async () => {
+		const [one, two] = [resolver(), resolver()];
+		const world = make(one.leaves);
+		await world.look();
+		await world.up.resolve({}, {});
+		world.leaves = two.leaves;
+		await world.look();
+		expect(two.since).toEqual([""]);
+	});
+
+	it("says so too after an answer while following failed, and not without one", async () => {
+		const one = resolver({ refuse: 2 });
 		const world = make(one.leaves);
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-		world.up.resolve({}, {});
-		await settle();
 		await world.look();
-		expect(world.changed).toEqual([[null, true]]);
+		await world.look();
+		await world.up.resolve({}, {});
+		await world.look();
+		expect(one.since).toEqual([null, null, ""]);
 		warn.mockRestore();
 	});
 });

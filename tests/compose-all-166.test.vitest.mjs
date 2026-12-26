@@ -1,6 +1,6 @@
 /**
  * @fileoverview Checking switched on again through the whole app (CLDMV/digby#166): the composed server and resolver, a signed zone
- * whose signatures are wrong, and the resolver's policy. The tree stands in for the network, so no packet leaves.
+ * whose signatures are wrong, the resolver's policy, and a resolver that is started anew. The tree stands in for the network, so no packet leaves.
  */
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -45,6 +45,7 @@ function network() {
 
 let t;
 let engine;
+let exchange;
 let id = 0;
 
 /** A query of a client at home: the reply in one line. */
@@ -56,6 +57,9 @@ async function ask(name, { dnssecOk = false } = {}) {
 	await vi.waitFor(() => expect(channel.sent).toHaveLength(1), { timeout: 10_000 });
 	return shown(channel.sent[0].bytes);
 }
+
+/** Give the resolver its way to send. */
+const wired = () => t.run(async () => (await import("../node_modules/@cldmv/digby-ext-resolver/src/lib/live.mjs")).use(exchange));
 
 /** The resolver's policy saved as these fields, and the turns of its job that see it. */
 let policy;
@@ -83,8 +87,8 @@ describe("checking switched on again, through the server", () => {
 		engine = (await import("../src/lib/running.mjs")).running();
 		await t.api.server.snapshot.set("views", sides(undefined, 1));
 		await t.api.server.snapshot.zones.set(container({ zones: [], version: 2 }));
-		const exchange = network();
-		await t.run(async () => (await import("../node_modules/@cldmv/digby-ext-resolver/src/lib/live.mjs")).use(exchange));
+		exchange = network();
+		await wired();
 		await upstream.listeners([{ address: LISTEN, port: 53 }]);
 		await t.actions.idle();
 		await t.scheduler.run(JOB);
@@ -114,4 +118,25 @@ describe("checking switched on again, through the server", () => {
 		},
 		120_000
 	);
+
+	it("keeps what it has through a restart of the resolver, and still hears of a change after it", async () => {
+		expect((await ask("www.example.com.")).rcode).toBe(0);
+		const forgot = vi.spyOn(engine, "forget");
+		try {
+			expect(await t.setEnabled("digby.resolver", false)).toMatchObject({ ok: true });
+			await t.scheduler.run("digby-ext-server.policy.changed");
+			expect(await t.setEnabled("digby.resolver", true)).toMatchObject({ ok: true });
+			await wired();
+			await t.scheduler.run("digby-ext-server.policy.changed");
+			await vi.waitFor(() => expect(forgot).toHaveBeenCalledWith(null, false), { timeout: 10_000, interval: 50 });
+			await t.scheduler.run(JOB);
+			// the first word of the new resolver comes before that of any change
+			await save({ validation: "permissive" });
+			await save({ validation: "on" });
+			await vi.waitFor(() => expect(forgot).toHaveBeenCalledWith([], true), { timeout: 10_000, interval: 50 });
+			expect(forgot.mock.calls.filter(([, all]) => all)).toHaveLength(1);
+		} finally {
+			forgot.mockRestore();
+		}
+	}, 120_000);
 });
