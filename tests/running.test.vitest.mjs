@@ -21,7 +21,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { wire } from "./helpers/codec.mjs";
 import { createResolver } from "./helpers/resolver.mjs";
-import { ask } from "./helpers/server-env.mjs";
+import { ask, surfaceOf } from "./helpers/server-env.mjs";
 import { classifier } from "./helpers/snapshots.mjs";
 import { indexOf } from "./helpers/s3-zones.mjs";
 import { example } from "./helpers/s3-example.mjs";
@@ -103,7 +103,7 @@ describe("running", () => {
 
 	it("a wire surface that lacks a leaf is named and leaves no engine", async () => {
 		const { start, running } = await load();
-		expect(() => start({ wire: { ...wire, encode: undefined } })).toThrow(/encode/);
+		expect(() => start({ wire: surfaceOf(wire, { encode: undefined }) })).toThrow(/encode/);
 		expect(running()).toBeNull();
 	});
 });

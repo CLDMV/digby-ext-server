@@ -41,10 +41,11 @@ describe("activate() over a wire surface that is not whole", () => {
 		const { wire } = await import("./helpers/codec.mjs");
 		const { activate } = await import("../src/api/server/server.mjs");
 		const { running } = await import("../src/lib/running.mjs");
+		const { surfaceOf } = await import("./helpers/server-env.mjs");
 		for (const [surface, named] of [
 			[{}, /self\.wire\.decode/],
-			[{ ...wire, decode: "text" }, /self\.wire\.decode/],
-			[{ ...wire, encode: undefined }, /encode/]
+			[surfaceOf(wire, { decode: "text" }), /self\.wire\.decode/],
+			[surfaceOf(wire, { encode: undefined }), /encode/]
 		]) {
 			held.wire = surface;
 			expect(() => activate(context())).toThrow(named);

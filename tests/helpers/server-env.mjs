@@ -37,8 +37,9 @@ const TYPE_A = 1;
  * @returns {Promise<object>} the test host
  */
 export async function compose({ store = "sqlite" } = {}) {
-	const stored = store === null ? { store: null } : { store, packages: ["@cldmv/rummage-ext-store", "@cldmv/rummage-ext-store-driver-sqlite"] };
-	const t = await composeTestHost({ ext: new URL("../..", import.meta.url), app: "digby", actions: { observe: true, transactions: true, effects: true }, ...stored });
+	// actions want a store to keep their writes in, so the host without one has neither
+	const stored = store === null ? { store: null } : { store, packages: ["@cldmv/rummage-ext-store", "@cldmv/rummage-ext-store-driver-sqlite"], actions: { observe: true, transactions: true, effects: true } };
+	const t = await composeTestHost({ ext: new URL("../..", import.meta.url), app: "digby", ...stored });
 	/** Two turns of the job: one that may be under way, and one that sees every mark. */
 	t.tick = async () => {
 		await t.scheduler.run(JOB);
@@ -66,6 +67,12 @@ export async function push(t, zones = [example()]) {
 /** The engine the server runs, or null. */
 export async function engineOf() {
 	return (await import("../../src/lib/running.mjs")).running();
+}
+
+/** The parts of a wire surface the server looks for, as a plain object a row can take one out of. */
+export function surfaceOf(wire, without = {}) {
+	const parts = Object.fromEntries(["decode", "encode", "errors", "framer", "tcp", "constants", "record", "domain", "type"].map((name) => [name, wire[name]]));
+	return { ...parts, ...without };
 }
 
 /**
