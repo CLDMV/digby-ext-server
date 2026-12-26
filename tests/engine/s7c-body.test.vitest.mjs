@@ -95,6 +95,7 @@ describe("the stored octets are sent", () => {
 		expect(p.fast.calls.length).toBe(4);
 	});
 
+	// the misses refuse such an answer, so none is kept and `whole` isn't asked: "whole itself" below asks it
 	it("never for a chain that comes back to a name: SERVFAIL every time", async () => {
 		const answers = (question) => {
 			const [q, a, b] = [question.name, `a.${question.name}`, `b.${question.name}`];
@@ -169,6 +170,7 @@ describe("what of ours makes it the long way", () => {
 		expect(await times(p, 3, { name: "al.example.com." })).toEqual(Array(3).fill(`0 ${WWW} 203.0.113.7 | 0,0`));
 	});
 
+	// a failure to the misses, so none is kept: the rcode test of `whole` is met in "whole itself" below
 	it("an answer with rcode REFUSED is never sent from stored octets", async () => {
 		const p = await pair({ seen, answers: (question) => part({ rcode: 5, answers: [recA(question.name, "203.0.113.7")] }) });
 		const got = await times(p, 3, { name: WWW });

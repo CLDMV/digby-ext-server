@@ -276,17 +276,19 @@ describe("S7c: row 7.59", () => {
 	it("the comparison finds each of five faults built into the engine", async () => {
 		const found = {};
 		let n = 0;
-		for (const [fault, [file, from, to, switched]] of Object.entries(FAULTS)) {
+		// an unchanged copy first: what a copy finds is then its fault's doing
+		const control = ["answer.mjs", "export function whole(", "export function whole(", "none"];
+		for (const [fault, [file, from, to, switched]] of Object.entries({ "no fault": control, ...FAULTS })) {
 			const folder = fileURLToPath(new URL(`../../tmp/s7c-fault-${process.pid}-${++n}/`, import.meta.url));
 			await mkdir(folder, { recursive: true });
 			try {
 				const create = await faulty(folder, [file, from, to]);
 				found[fault] = false;
-				for (let seed = 1; seed <= 60 && !found[fault]; seed++) found[fault] = (await compare({ seed, switched, create })).wrong.length > 0;
+				for (let seed = 1; seed <= (fault === "no fault" ? 10 : 60) && !found[fault]; seed++) found[fault] = (await compare({ seed, switched, create })).wrong.length > 0;
 			} finally {
 				await rm(folder, { recursive: true, force: true });
 			}
 		}
-		expect(found).toEqual(Object.fromEntries(Object.keys(FAULTS).map((fault) => [fault, true])));
+		expect(found).toEqual({ "no fault": false, ...Object.fromEntries(Object.keys(FAULTS).map((fault) => [fault, true])) });
 	}, 600_000);
 });

@@ -544,6 +544,13 @@ function linked(chain, target) {
 }
 
 /**
+ * Whether a question of this type follows no chain: it is about the records at the name itself.
+ * @param {number} type
+ * @returns {boolean}
+ */
+const followsNone = (type) => type === TYPE_CNAME || type === TYPE_ANY;
+
+/**
  * Where a record of the resolver leads the chain on from `name`: the folded target of a CNAME that `name` owns, else null.
  * @param {object} record
  * @param {string} name - folded
@@ -984,7 +991,7 @@ export function resume(generation, client, result, part, options) {
 	}
 
 	let end = name;
-	if (ctx.type === TYPE_CNAME || ctx.type === TYPE_ANY) {
+	if (followsNone(ctx.type)) {
 		endWith(ctx, out, part, part.answers, name);
 		return finishResume(ctx, out, "resolver");
 	}
@@ -1059,7 +1066,7 @@ export function whole(generation, client, first, said, stop) {
 	if ((said.next ?? null) !== null) return false;
 	if (briefs(generation.zones, client)) return false;
 	let name = fold(pending.question.name);
-	if (type !== TYPE_CNAME && type !== TYPE_ANY) {
+	if (!followsNone(type)) {
 		const walked = { links: 0, seen: new Set(chain.seen) };
 		for (const record of said.answers) {
 			const target = linkFrom(record, name);
