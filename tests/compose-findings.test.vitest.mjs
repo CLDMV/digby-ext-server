@@ -63,8 +63,9 @@ describe("server.findings composed", () => {
 		await turn();
 		expect(await outcome(t.api.health.ask())).toEqual({ code: null, value: [] });
 		const unwrap = t.fault("host.records.query", { throw: new Error("the store is not ready"), when: (_args, { caller }) => caller === SERVER });
+		const id = UUID.TB().toString();
 		try {
-			await t.as(ADMIN).invoke("records.apply", { recordType: "server-policy", op: "create", id: UUID.TB().toString(), fields: {} });
+			await t.as(ADMIN).invoke("records.apply", { recordType: "server-policy", op: "create", id, fields: {} });
 			await turn();
 			const out = await outcome(t.api.health.ask());
 			expect(out.code).toBe(null);
@@ -72,6 +73,10 @@ describe("server.findings composed", () => {
 		} finally {
 			unwrap();
 		}
+		// a read that works ends it, and leaves no retry behind for the rows that count reads
+		await t.as(ADMIN).invoke("records.apply", { recordType: "server-policy", op: "update", id, fields: { edns: { size: 1400 } } });
+		await turn();
+		expect(await outcome(t.api.health.ask())).toEqual({ code: null, value: [] });
 	}, 60_000);
 
 	it("A8: another extension and other code are refused, and there is no command for a client", async () => {
@@ -105,6 +110,9 @@ describe("server.findings composed", () => {
 		stop();
 		expect(await outcome(t.api.server.findings())).toEqual({ code: "NOT_READY", value: null });
 		const id = t.hostEvents.filter((e) => e.event === "ext:activated").map((e) => e.payload?.id).find((x) => /(^|\.)server$/.test(x ?? ""));
+		// off and on again, it runs; then only switching it off stands between health and the list
+		expect([(await t.setEnabled(id, false)).ok, (await t.setEnabled(id, true)).ok]).toEqual([true, true]);
+		expect(await outcome(t.api.server.findings())).toEqual({ code: null, value: [] });
 		expect((await t.setEnabled(id, false)).ok).toBe(true);
 		const out = await outcome(t.api.health.ask());
 		expect([out.code === null, out.value]).toEqual([false, null]);
