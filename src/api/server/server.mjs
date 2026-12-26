@@ -108,7 +108,7 @@ function begin(context, wire) {
 	const upstream =
 		apart === undefined
 			? null
-			: createUpstream({ reach: () => self.resolver, apart, now: () => performance.now(), changed: (names) => running()?.forget(names) });
+			: createUpstream({ reach: () => self.resolver, apart, now: () => performance.now(), changed: (names, all) => running()?.forget(names, all) });
 	holdUpstream(upstream);
 	start({ wire, resolve: upstream?.resolve, own: upstream?.own });
 	const query = self.host.records.query;

@@ -314,6 +314,8 @@ export function createCache({ clock, policy, reply, format, stats }) {
 	let seq = 0;
 	/** How often what was kept unchecked has been dropped: a call or an entry from before has a lower one (`lapsed`). */
 	let era = 0;
+	/** The `era` of the last flush with `all`: no part from before it is used, marked or not. */
+	let wiped = 0;
 	let closed = false;
 
 	/** A record as a line of text. One that can't be written out must not take the page, and every page after it, with it. */
@@ -746,20 +748,21 @@ export function createCache({ clock, policy, reply, format, stats }) {
 
 		/**
 		 * Was this part asked for before a flush by `unchecked`, and was a check left out for it? Then no query uses it any more,
-		 * one that has held it since before the flush neither.
+		 * one that has held it since before the flush neither. The same for every part from before a flush with `all`.
 		 * @param {{ born: number, unchecked?: string[] }} part
 		 */
-		lapsed: (part) => part.born < era && part.unchecked !== undefined,
+		lapsed: (part) => part.born < wiped || (part.born < era && part.unchecked !== undefined),
 
 		/**
 		 * Empty the cache, or take out what matches. Nothing given empties it; `below` takes everything under the name.
-		 * Call `miss.flush` with the same argument first.
-		 * @param {{ name?: string, view?: string, below?: boolean }} [what]
+		 * Call `miss.flush` with the same argument first. `all` also takes the parts that waiting queries hold, see `lapsed`.
+		 * @param {{ name?: string, view?: string, below?: boolean, all?: boolean }} [what]
 		 * @returns {{ removed: number }}
 		 */
 		flush(what = {}) {
 			const matches = matcher(what);
 			if (what.unchecked !== undefined) era++;
+			if (what.all === true) wiped = ++era;
 			let removed = 0;
 			for (const entry of [...entries.values()]) {
 				if (!matches(entry.info, entry.answer)) continue;
