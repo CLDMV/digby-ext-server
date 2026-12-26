@@ -149,13 +149,15 @@ export function findZone(index, name, { lan, builtin = true, asks = true }) {
  * @param {string} name - folded
  * @param {(zone: object) => boolean} enabled - whether an enabled zone counts
  * @param {(mark: "all"|"lan"|undefined) => boolean} off - whether a switched-off zone with this mark counts
+ * @param {boolean} [root] - whether the root zone counts
  * @returns {object|"all"|"lan"|null} the enabled zone, or the switched-off zone's mark, or null
  */
-function closest(index, name, enabled, off) {
+function closest(index, name, enabled, off, root = true) {
 	const starts = suffixes(name);
 	// one step past the last label is the root
 	for (let i = Math.max(0, starts.length - depthOf(index)); i <= starts.length; i++) {
 		const candidate = i === starts.length ? "." : i === 0 ? name : name.slice(starts[i]);
+		if (candidate === "." && !root) break;
 		const zone = index.zones.get(candidate);
 		if (zone !== undefined && enabled(zone)) return zone;
 		const mark = index.disabled.at.get(candidate);
@@ -169,10 +171,11 @@ function closest(index, name, enabled, off) {
  * passed over, since they are answered as if it weren't there. So this says the same of a private zone whether it is on or off.
  * @param {object} index
  * @param {string} name - folded
+ * @param {{ root?: boolean }} [options] - `root: false`: a private zone for the root hides nothing
  * @returns {boolean}
  */
-export function hiddenAt(index, name) {
-	const found = closest(index, name, () => true, (mark) => mark === "lan");
+export function hiddenAt(index, name, { root = true } = {}) {
+	const found = closest(index, name, () => true, (mark) => mark === "lan", root);
 	return found !== null && (typeof found === "string" || found.hidden);
 }
 
@@ -364,9 +367,10 @@ function addressOf(index, client, host, from, stats) {
 	const name = fold(host);
 	const lan = client.isLan;
 	// The resolver asks whether a name is hidden from this client. A switched-off private zone hides too, so `findZone` can't
-	// answer. A listed name itself is not hidden: its public proof is asked for clients outside as well.
+	// answer. A listed name itself is not hidden: its public proof is asked for clients outside as well. Nor does a private zone for
+	// the root hide anything: every name is below it, and clients outside would get no answer at all.
 	if (from !== null && typeof from === "object" && from.kind === "hidden") {
-		return !lan && reservedEntry(name) === undefined && hiddenAt(index, name) ? none() : null;
+		return !lan && reservedEntry(name) === undefined && hiddenAt(index, name, { root: false }) ? none() : null;
 	}
 	const zone = findZone(index, name, { lan });
 	if (zone === null) {

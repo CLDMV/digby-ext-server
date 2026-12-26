@@ -31,7 +31,7 @@
  */
 
 import { clientKey, parseAddress } from "./address.mjs";
-import { answer, resume, whole } from "./answer.mjs";
+import { answer, handedOut, resume, whole } from "./answer.mjs";
 import { createBodies } from "./bodies.mjs";
 import { cacheKey, createCache } from "./cache.mjs";
 import { setWire } from "./codec.mjs";
@@ -617,7 +617,7 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 		const asking = (name, pending, stop) => ({
 			key: name,
 			question: pending.question,
-			route: pending.route,
+			route: handedOut(index, client, pending.route),
 			client: { view: client.view, isLan: client.isLan, internal: client.internal === true, address: textOf(q.addr) },
 			strict: index.strict,
 			zones: index,

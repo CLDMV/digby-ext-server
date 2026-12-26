@@ -94,6 +94,13 @@ describe("X5: E8", () => {
 		expect([stand.outside, api.calls[0].options.route.zone]).toEqual([["www.example.com."], "example.com."]);
 	});
 
+	it.each(["on", "off"])("x5-hidden P34e outside, a private forward zone for the root hides no public name (%s)", async (state) => {
+		const index = state === "on" ? indexOf([private_(), routed(".", "forward", { hidden: true })]) : indexOf([private_()], { disabled: [{ zone: ".", hidden: true }] });
+		const api = await env({ index, answers: rules().answers });
+		expect([await once(api, { name: "www.example.net." }, out()), await once(api, { name: `host.${PRIVATE}` }, out())]).toEqual(["0 [] 203.0.113.7", "2 []"]);
+		expect(api.calls[0].options.route).toBe(null);
+	});
+
 	it("x5-hidden P34d a private zone taken away: the same question is asked again at once", async () => {
 		const api = await env({ index: world("on"), answers: rules().answers });
 		const first = await once(api, { name: `host.${PRIVATE}` }, out());
@@ -158,7 +165,7 @@ async function faulty(folder, [from, to]) {
 	return (await import(/* @vite-ignore */ pathToFileURL(`${folder}engine.mjs`).href)).createEngine;
 }
 
-const E8 = "hiddenAt(index, name) ? none() : null";
+const E8 = "hiddenAt(index, name, { root: false }) ? none() : null";
 const FAULTS = {
 	"switched-off zones are passed over": [E8, "findZone(index, name, { lan: true })?.hidden === true ? none() : null"],
 	"only a zone's own name is hidden": [E8, "index.zones.get(name)?.hidden === true ? none() : null"]

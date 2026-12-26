@@ -432,8 +432,8 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 		} catch {
 			entry = null;
 			if (!call.isolated && !faulted) stats.fault++;
-			// the failure is still remembered, with an empty `asked` list ("asked too much") that can't pass the size limit again
-			if (stores && !outcome.closing && kept && outcome.why !== undefined) {
+			// only `fail` above can have thrown, so this is one to keep. It is still remembered, with an empty `asked` list ("asked too much") that can't pass the size limit again
+			if (stores && !outcome.closing && outcome.why !== undefined) {
 				try {
 					cache.fail(call.key, call.info, outcome.why.error, { ...detail, asked: [] });
 				} catch {
