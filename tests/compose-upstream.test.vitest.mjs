@@ -175,10 +175,17 @@ describe("the server with the real resolver", () => {
 		upstream = (await import("../src/lib/upstream.mjs")).peek();
 		engine = (await import("../src/lib/running.mjs")).running();
 		await push(HOME());
+		// Said here by name: when this function throws, no row runs, C0 and C5b neither.
+		const held = await t.run(async () => (await import("../node_modules/@cldmv/digby-ext-resolver/src/lib/live.mjs")).peek());
+		if (held === null) throw new Error("C0: this file reaches another copy of the resolver's live.mjs than its leaves");
 		await wired();
 		// nothing but this file tells the listeners: X1 will
 		await upstream?.listeners([{ address: LISTEN, port: 53 }]);
 		await turn();
+		if ((await t.api.resolver.status()).reason === "listeners") {
+			const why = await upstream?.resolve({ name: "www.example.com.", type: A, class: 1 }, { lan: true, route: null }).catch((error) => error);
+			throw new Error(`C5b: the listeners never reached the resolver from outside a call: ${why?.cause?.code} ${why?.cause?.message ?? why?.message}`);
+		}
 		await t.actions.act("resolver.forward.test", [{ to: [{ address: FWD }] }], ADMIN);
 		await t.as(ADMIN).invoke("records.apply", {
 			recordType: "resolver-policy",
@@ -193,7 +200,8 @@ describe("the server with the real resolver", () => {
 	it("C0: the resolver's module the row reaches is the one the leaves use", async () => {
 		const held = await t.run(async () => (await import("../node_modules/@cldmv/digby-ext-resolver/src/lib/live.mjs")).peek());
 		expect(held).not.toBeNull();
-		expect(await t.api.resolver.status()).toMatchObject({ mode: "forward", ready: true });
+		// the resolver fetches the root's keys by itself after its start, and is ready when they have come
+		await vi.waitFor(async () => expect(await t.api.resolver.status()).toMatchObject({ mode: "forward", ready: true }), { timeout: 20_000 });
 		expect((await t.api.server.status()).resolver).toBe(true);
 	});
 
@@ -226,7 +234,7 @@ describe("the server with the real resolver", () => {
 		expect(await t.as(PERSON).run(() => upstream.own(new Uint8Array(12), { address: LISTEN }))).toBe(false);
 	});
 
-	it("C-own: a packet costs under 5 µs over the composed leaf while nothing is out", () => {
+	it("C-own: a packet costs under 5 µs while nothing is out", () => {
 		const packet = message("www.example.com.", A);
 		const from = { address: "10.0.10.50" };
 		upstream.own(packet, from);
@@ -294,15 +302,18 @@ describe("the server with the real resolver", () => {
 		await push(HOME());
 	});
 
-	it("P34: outside, a private zone on or switched off gives the same octets and is never asked about", async () => {
+	it("P34: outside, a private zone on, switched off or failed gives the same octets and is never asked about", async () => {
 		const name = "www.plain.com.";
 		const from = out(80);
 		const before = tree.calls.length;
 		const on = await send(name, { from, id: 7 });
 		await push(HOME().filter((zone) => zone.zone !== "plain.com."), { disabled: [{ zone: "plain.com.", hidden: true }] });
 		const off = await send(name, { from: out(81), id: 7 });
+		await push(HOME().filter((zone) => zone.zone !== "plain.com."), { failed: [{ zone: "plain.com.", hidden: true }] });
+		const failed = await send(name, { from: out(82), id: 7 });
 		await push(HOME());
 		expect(Buffer.from(off).toString("hex")).toBe(Buffer.from(on).toString("hex"));
+		expect(Buffer.from(failed).toString("hex")).toBe(Buffer.from(on).toString("hex"));
 		expect(shown(on).rcode).toBe(2);
 		const names = tree.calls.slice(before).map((call) => wire.decode(call.data).questions[0].name.toLowerCase());
 		expect(names.filter((each) => each === "plain.com." || each.endsWith(".plain.com."))).toEqual([]);
@@ -326,9 +337,13 @@ describe("the server with the real resolver", () => {
 	}, 120_000);
 
 	it("C3: switched off and on again, the zones at home answer all along, and the listeners are told again by the server alone", async () => {
+		const hidden = async (last) => Buffer.from(await send("www.plain.com.", { from: out(last), id: 7 })).toString("hex");
+		const running = await hidden(100);
 		expect(await t.setEnabled(RESOLVER, false)).toMatchObject({ ok: true });
 		expect(values(await ask("www.example.net.", { from: lan(100) }))).toEqual(["10.0.10.20"]);
 		expect(await ask("a.example.org.", { from: lan(101) })).toMatchObject({ rcode: 2, error: [14] });
+		// a private zone looks the same from outside without a resolver
+		expect(await hidden(101)).toBe(running);
 		expect((await t.api.server.status()).resolver).toBe(false);
 		expect(await t.setEnabled(RESOLVER, true)).toMatchObject({ ok: true });
 		await wired();

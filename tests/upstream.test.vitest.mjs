@@ -41,7 +41,7 @@ function standIn() {
 			set: async ({ listeners }) => {
 				s.told.push(listeners);
 			},
-			own: () => s.said
+			own: () => () => s.said
 		}
 	};
 	return s;
@@ -182,21 +182,28 @@ describe("upstream", () => {
 		expect(world.up.own(PACKET, FROM)).toBe(true);
 		await world.up.resolve(QUESTION, {});
 		expect([old.asked.length, fresh.asked.length]).toEqual([1, 1]);
+
+		// a restart that no question has met: new listeners go to the new leaves, and its packets are known from then on
+		const third = standIn();
+		third.said = "back";
+		world.leaves = third.leaves;
+		await world.up.listeners(LIST);
+		expect([third.told, fresh.told]).toEqual([[LIST], []]);
+		expect(world.up.own(PACKET, FROM)).toBe("back");
 	});
 
-	it("U7: own gives true, back or false and never a promise", async () => {
+	it("U7: own gives what the resolver's function says, at once, and false when there is none", async () => {
 		const s = standIn();
 		const world = await make(s.leaves);
 		for (const said of [true, "back", false]) {
 			s.said = said;
 			expect(world.up.own(PACKET, FROM)).toBe(said);
 		}
-		s.said = Promise.reject(new Error("an async leaf"));
-		expect(world.up.own(PACKET, FROM)).toBe(false);
-		s.leaves.listeners.own = () => {
-			throw new Error("gone");
+		const refused = standIn();
+		refused.leaves.listeners.own = () => {
+			throw Object.assign(new Error("refused"), { code: "PERMISSION_DENIED" });
 		};
-		expect(world.up.own(PACKET, FROM)).toBe(false);
+		expect((await make(refused.leaves)).up.own(PACKET, FROM)).toBe(false);
 		const none = await make(undefined);
 		expect(none.up.own(PACKET, FROM)).toBe(false);
 	});
@@ -246,6 +253,7 @@ describe("upstream", () => {
 		await expect(world.up.resolve(QUESTION, {})).rejects.toMatchObject({ code: "unready" });
 		expect(s.told).toEqual([LIST]);
 	});
+
 	it("U11: says whether a resolver is there now", async () => {
 		const world = await make(undefined);
 		expect(world.up.there()).toBe(false);
