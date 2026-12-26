@@ -79,7 +79,13 @@ export function activate(context) {
 	// Reading own custom tables:
 	// const rows = await context.storage.db.select().from(someTable).all();
 
-	begin(context, wire);
+	try {
+		begin(context, wire);
+	} catch (err) {
+		// rummage deactivates nothing whose activate failed: what was made until then is taken down here
+		deactivate();
+		throw err;
+	}
 }
 
 /**

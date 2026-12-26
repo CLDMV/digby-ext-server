@@ -61,15 +61,15 @@ describe("policyOf", () => {
 describe("createPolicyReader", () => {
 	it("applies the record's sections, and the defaults where there is none", async () => {
 		const { reader, box } = await make([]);
-		expect(reader.state()).toEqual({ source: "default", error: null });
+		expect(reader.state()).toEqual({ source: "default", error: null, current: false });
 		await box.turn();
-		expect(reader.state()).toEqual({ source: "default", error: null });
+		expect(reader.state()).toEqual({ source: "default", error: null, current: true });
 		box.rows = [{ id: "x", key: "default", rrl: { rate: 5 } }];
 		await box.turn();
-		expect(reader.state()).toEqual({ source: "record", error: null });
+		expect(reader.state()).toEqual({ source: "record", error: null, current: true });
 		box.rows = [];
 		await box.turn();
-		expect(reader.state()).toEqual({ source: "default", error: null });
+		expect(reader.state()).toEqual({ source: "default", error: null, current: true });
 		expect(box.applied).toEqual([{}, { rrl: { rate: 5 } }, {}]);
 	});
 
@@ -79,7 +79,7 @@ describe("createPolicyReader", () => {
 		box.rows = [{ rrl: { speed: 1 } }];
 		await box.turn();
 		expect(box.applied).toEqual([{ rrl: { rate: 5 } }]);
-		expect(reader.state()).toEqual({ source: "record", error: { code: "BAD_POLICY", field: "rrl.speed" } });
+		expect(reader.state()).toEqual({ source: "record", error: { code: "BAD_POLICY", field: "rrl.speed" }, current: false });
 		expect(box.warnings).toEqual([expect.stringContaining("server-policy")]);
 	});
 });

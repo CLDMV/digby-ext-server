@@ -15,12 +15,12 @@
 
 /**
  * @fileoverview A read of the policy record that ends after its activation has gone (CLDMV/digby#13, slice S10): it gives its policy
- * to nobody, not to the engine of the next activation.
+ * to nobody, not to the engine of the next activation. And an activation that fails half way: it leaves nothing running.
  */
 
 import { describe, expect, it, vi } from "vitest";
 
-const held = vi.hoisted(() => ({ wire: null, rows: null, jobs: [] }));
+const held = vi.hoisted(() => ({ wire: null, rows: null, jobs: [], gone: [] }));
 vi.mock("@cldmv/rummage/runtime", () => ({
 	self: {
 		get wire() {
@@ -30,18 +30,18 @@ vi.mock("@cldmv/rummage/runtime", () => ({
 		host: {
 			records: { query: () => held.rows },
 			scheduler: {
-				once: (delay, run) => (held.jobs.push(run), { cancel() {} }),
-				every: () => ({ cancel() {} })
+				once: (delay, run) => (held.jobs.push(run), { cancel: () => held.gone.push("once") }),
+				every: () => ({ cancel: () => held.gone.push("every") })
 			}
 		}
 	}
 }));
 
-const context = () => ({
+const context = (register = () => {}) => ({
 	storage: { settings: { get: async () => undefined, set: async () => undefined } },
 	extId: "digby.server",
-	commands: { register() {} },
-	events: { on: () => () => {} }
+	commands: { register },
+	events: { on: () => () => held.gone.push("listener") }
 });
 
 describe("a read that outlives its activation", () => {
@@ -67,5 +67,20 @@ describe("a read that outlives its activation", () => {
 		setCurrent("zones", indexOf([example()]));
 		expect((await ask(running())).edns.udpSize).toBe(1232);
 		deactivate();
+	});
+});
+
+describe("an activation that fails half way", () => {
+	it("leaves no engine, no reader, no listener and no job", async () => {
+		held.wire = (await import("./helpers/codec.mjs")).wire;
+		const { activate } = await import("../src/api/server/server.mjs");
+		const { running } = await import("../src/lib/running.mjs");
+		const { policyReader } = await import("../src/lib/policy-record.mjs");
+		held.gone.length = 0;
+		const refuse = () => {
+			throw new Error("the name is taken");
+		};
+		expect(() => activate(context(refuse))).toThrow("the name is taken");
+		expect([running(), policyReader(), held.gone.toSorted()]).toEqual([null, null, ["every", "listener", "once"]]);
 	});
 });

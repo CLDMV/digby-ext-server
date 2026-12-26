@@ -24,6 +24,8 @@ import { givenName } from "../../../lib/name.mjs";
 import { refusal } from "../../../lib/refusal.mjs";
 import { ready } from "../../../lib/running.mjs";
 
+const KEYS = ["name", "view", "below"];
+
 export async function flush(what) {
 	await self.host.admin.require("server.cache.flush");
 	if (!(await self.host.edit.allowed())) throw self.host.errors.answer("read-only", "server.cache.flush: refused: the caller is read-only");
@@ -32,6 +34,9 @@ export async function flush(what) {
 	if (what !== undefined && what !== null && (typeof what !== "object" || Array.isArray(what))) {
 		throw self.host.errors.answer("BAD_ARGUMENT", "server.cache.flush takes { name, view, below }, or nothing", { field: "what" });
 	}
+	// a misspelt key would do the same
+	const unknown = Object.keys(what ?? {}).find((key) => !KEYS.includes(key));
+	if (unknown !== undefined) throw self.host.errors.answer("BAD_ARGUMENT", `server.cache.flush doesn't take ${unknown}`, { field: unknown });
 	// what is kept is kept under canonical names: a name written another way would match nothing
 	const which = what?.name === undefined ? (what ?? {}) : { ...what, name: givenName(what.name) };
 	try {

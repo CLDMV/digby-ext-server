@@ -46,6 +46,12 @@ export default {
 	// BEFORE this one, and the root leaf's activate() reads self.wire (imported from @cldmv/rummage/runtime)
 	// and throws unless self.wire.decode is a function — a missing or unpublished wire surface fails the mount.
 	requires: ["@cldmv/digby-ext-wire"],
+	// The policy (slice S10): one record, `server-policy`. No record means the defaults.
+	records: {
+		"server-policy": { scope: "org", title: "server policy", unique: ["key"], mergeable: [] }
+	},
+	// The record's write announces itself content-free; the job reads it again.
+	subscribes: ["data:changed"],
 	// The compiled views classifier (CLDMV/digby#63): views pushes its snapshot at the end of its compile tick,
 	// and nobody else may. The leaf is not in `public`, and the entry is relative to this package's OWN mount —
 	// the slug: rummage resolves it as mountPathOf(ext) + "." + entry, so "snapshot.set" opens
@@ -54,12 +60,6 @@ export default {
 	// registrant whose leaf is project.drive.scope).
 	// The compiled zones (CLDMV/digby#13, section 4.1): zones pushes them, and asks for and ends the holds of a privacy change. One leaf
 	// each, because `callers` grants per leaf.
-	// The policy (slice S10): one record, `server-policy`. No record means the defaults.
-	records: {
-		"server-policy": { scope: "org", title: "server policy", unique: ["key"], mergeable: [] }
-	},
-	// The record's write announces itself content-free; the job reads it again.
-	subscribes: ["data:changed"],
 	callers: {
 		"snapshot.set": ["@cldmv/digby-ext-views"],
 		"snapshot.zones.set": ["@cldmv/digby-ext-zones"],
