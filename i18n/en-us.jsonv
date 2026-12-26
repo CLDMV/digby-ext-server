@@ -1,0 +1,67 @@
+/**
+ *
+ *	@Project: @cldmv/digby-ext-server
+ *	@Filename: i18n/en-us.jsonv
+ *	@Date: 2026-12-25T16:33:22-08:00 (1798245202)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-25T16:33:22-08:00 (1798245202)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+{
+	server: {
+		// What the page and health say (CLDMV/digby#115). A message leaves the house: it has no placeholder and names nothing.
+		finding: {
+			certificate: {
+				page: {
+					off: "Encrypted DNS is switched off.",
+					unnamed: "Choose the name devices will use for encrypted DNS.",
+					unset: "Encrypted DNS is closed: the app's configuration names no certificate for it.",
+					missing: "Encrypted DNS is closed: a file of its certificate is missing.",
+					unreadable: "Encrypted DNS is closed: a file of its certificate can't be read.",
+					mismatch: "Encrypted DNS is closed: the key and the certificate don't belong together.",
+					unknown: "Digby can't say yet whether the certificate for encrypted DNS is good.",
+					self: "The certificate for encrypted DNS is self-signed. Phones refuse it.",
+					early: "The certificate for encrypted DNS is only valid from {from}. Devices that use {name} have no DNS until then.",
+					expired: "The certificate for encrypted DNS ran out on {until}. Devices that use {name} have no DNS now.",
+					name: "The certificate is for {names}, not for {name}. Devices that use {name} refuse it.",
+					address: "Digby has no address record for {name}, so devices can't find it.",
+					refused: "The renewed certificate wasn't accepted: {why}. The old one is valid until {until}.",
+					soon: "The certificate for encrypted DNS runs out on {until}. It is usually renewed before now.",
+					good: "The certificate for {name} is good until {until}."
+				},
+				steps: {
+					unset: "Add the certificate's two files to the app's configuration, as shown in Digby's documentation, and restart Digby.",
+					missing: "Check the two files named in the app's configuration. Digby opens encrypted DNS by itself once both are there.",
+					unreadable: "Check that Digby may read both files and that they are complete. It opens encrypted DNS by itself after that.",
+					mismatch: "Put the key and the certificate from the same renewal in place. Digby opens encrypted DNS by itself after that.",
+					self: "Use a certificate from an authority your devices trust.",
+					early: "Check the date and time of this machine first. If they are right, put a certificate in place that is valid now.",
+					expired: "Check the date and time of this machine first. If they are right, renew the certificate. Digby takes the new one by itself.",
+					name: "Get a certificate for {name}, or choose a name the certificate is for.",
+					address: "Add an address record for {name} that leads to Digby.",
+					refused: "Check the two files named in the app's configuration. Digby tries again by itself.",
+					soon: "Check whatever renews the certificate. Digby takes the new one by itself."
+				},
+				message: {
+					unset: "The certificate for encrypted DNS can't be used, or devices can't find Digby by its name. Devices set to that name have no DNS.",
+					missing: "The certificate for encrypted DNS can't be used, or devices can't find Digby by its name. Devices set to that name have no DNS.",
+					unreadable: "The certificate for encrypted DNS can't be used, or devices can't find Digby by its name. Devices set to that name have no DNS.",
+					mismatch: "The certificate for encrypted DNS can't be used, or devices can't find Digby by its name. Devices set to that name have no DNS.",
+					self: "The certificate for encrypted DNS can't be used, or devices can't find Digby by its name. Devices set to that name have no DNS.",
+					early: "The certificate for encrypted DNS can't be used, or devices can't find Digby by its name. Devices set to that name have no DNS.",
+					expired: "The certificate for encrypted DNS can't be used, or devices can't find Digby by its name. Devices set to that name have no DNS.",
+					name: "The certificate for encrypted DNS can't be used, or devices can't find Digby by its name. Devices set to that name have no DNS.",
+					address: "The certificate for encrypted DNS can't be used, or devices can't find Digby by its name. Devices set to that name have no DNS.",
+					refused: "The certificate for encrypted DNS couldn't be renewed. The old one still works.",
+					soon: "The certificate for encrypted DNS runs out soon."
+				}
+			}
+		}
+	}
+}
