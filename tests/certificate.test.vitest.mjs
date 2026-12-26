@@ -215,7 +215,15 @@ describe("E2 certificate", () => {
 
 	it("E2 limits: ten names, each and the reason cut", async () => {
 		const { values } = await judge(LARGE);
-		expect({ names: values.names.length, more: values.more, longest: Math.max(...values.names.map((n) => n.length)), why: values.why.length }).toEqual({ names: 10, more: 110, longest: 253, why: 200 });
+		const longName = (await judge(good({ name: "n".repeat(300) }))).values.name.length;
+		expect({ names: values.names.length, more: values.more, longest: Math.max(...values.names.map((n) => n.length)), why: values.why.length, longName }).toEqual({ names: 10, more: 110, longest: 253, why: 200, longName: 253 });
+	});
+
+	it("E2 renewal: refused left out is not refused, and without a reason the code is told", async () => {
+		const bare = cert();
+		delete bare.refused;
+		const coded = await judge(good({ certificate: cert({ refused: { code: "net-certificate", at: refusedCert.at } }) }));
+		expect({ leftOut: await stateOf(good({ certificate: bare })), codeOnly: coded.values.why }).toEqual({ leftOut: "good", codeOnly: "net-certificate" });
 	});
 
 	it("E2 values: no other field of the certificate or of a row gets in", async () => {
