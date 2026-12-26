@@ -19,8 +19,8 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { down, edns, env, hosted, part, plain, short } from "../helpers/s7b-env.mjs";
-import { alias, heldIndex, host, indexOf, recA } from "../helpers/s3-zones.mjs";
+import { down, edns, env, hosted, plain, short } from "../helpers/s7b-env.mjs";
+import { alias, heldIndex, host, indexOf, part, recA } from "../helpers/s3-zones.mjs";
 import { A, APP, line, looked, named, question, world } from "../helpers/s10-env.mjs";
 
 const OWN = "h.example.com.";

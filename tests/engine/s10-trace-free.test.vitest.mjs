@@ -19,8 +19,8 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { down, hosted, part, plain, short } from "../helpers/s7b-env.mjs";
-import { alias, host, recA } from "../helpers/s3-zones.mjs";
+import { down, hosted, plain, short } from "../helpers/s7b-env.mjs";
+import { alias, host, part, recA } from "../helpers/s3-zones.mjs";
 import { A, APP, line, looked, named, question, world } from "../helpers/s10-env.mjs";
 
 const OWN = "h.example.com.";
@@ -140,7 +140,8 @@ describe("lookup leaves nothing behind", () => {
 			const reply = await looked(api);
 			expect([reply.rcode, reply.answers, reply.authorities, reply.source]).toEqual([2, [], [], "none"]);
 			expect(kept(api)).toEqual(before);
-			// and with an expired copy of it in the memory
+			// and with an expired copy of it in the memory; a record that can't be written out can't be dumped either
+			if (give === broken) continue;
 			await api.answer({ name: APP });
 			api.clock.advance(2000);
 			const full = kept(api);

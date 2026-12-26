@@ -287,7 +287,7 @@ await self.server.lookup({ name: "www.example.com", type: "A", client: "10.0.10.
 
 One of `client` and `view` is needed. The device played sends EDNS with the server's own size, so `size` counts the 11 octets of that record. A truncated answer is shown whole, with `truncated: true`.
 
-**It leaves no trace.** A lookup counts in no statistic and no rate limit, doesn't mark a kept answer as used or bring on an early refresh, and keeps nothing: a server it asks for itself gets a call that no device's question joins and whose answer is not stored. It does use what is already kept, and waits for a call that a device's question has under way. At most 20 lookups ask servers at once; the next one is `BUSY`.
+**It leaves no trace.** A lookup counts in no statistic and no rate limit, doesn't mark a kept answer as used or bring on an early refresh, and keeps nothing: a server it asks for itself gets a call that no device's question joins and whose answer is not stored. It does use what is already kept, and waits for a call that a device's question has under way. Where an expired answer is kept, a device may be given it at once, or before a slow server answers, while a lookup asks and can show the newer one. At most 20 lookups ask servers at once; the next one is `BUSY`.
 
 **Seeing what another view sees is intended,** private names included. Where an answer came from and how long it took are told to administrators only, since "from the cache" says that somebody looked the name up.
 
