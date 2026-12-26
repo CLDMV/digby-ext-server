@@ -1,0 +1,104 @@
+/**
+ *
+ *	@Project: @cldmv/digby-ext-server
+ *	@Filename: tests/compose-running.test.vitest.mjs
+ *	@Date: 2026-12-25T19:37:01-08:00 (1798256221)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-25T19:37:01-08:00 (1798256221)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview The composed server with its engine (CLDMV/digby#13, slice S10): status, flush and dump, who may use them, and
+ * what a disable and enable leaves.
+ */
+
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { self } from "@cldmv/rummage/runtime";
+import { ADMIN, ask, compose, engineOf, PERSON, push, READER } from "./helpers/server-env.mjs";
+import { createResolver } from "./helpers/resolver.mjs";
+import { classifier, container, zone } from "./helpers/snapshots.mjs";
+import { example } from "./helpers/s3-example.mjs";
+
+let t;
+beforeAll(async () => {
+	t = await compose();
+}, 300_000);
+afterAll(() => t?.close());
+
+const flush = (who, what) => t.actions.act("server.cache.flush", [what], who);
+const dump = (who) => t.actions.act("server.cache.dump", [{}], who);
+
+describe("status", () => {
+	it("names each zone that is older, failed or held, and stays ready", async () => {
+		await t.api.server.snapshot.set("views", classifier());
+		await t.api.server.snapshot.zones.set(container({ zones: [example(), zone({ name: "held.example.net." })], failed: [{ zone: "lab.example.org.", hidden: false }], older: [{ zone: "example.com.", code: "APEX_NS_REQUIRED", message: "older", lan: true }] }));
+		await t.api.server.snapshot.zones.hold({ activation: "A", number: 1, zone: "held.example.net.", everyone: true });
+		const status = await t.status();
+		expect(status).toMatchObject({ ready: true, resolver: false, listeners: [] });
+		expect(status.snapshots.zones.failed).toEqual(["lab.example.org."]);
+		expect(status.snapshots.zones.older).toEqual([expect.objectContaining({ zone: "example.com.", code: "APEX_NS_REQUIRED", lan: true })]);
+		expect(status.snapshots.zones.held).toEqual(["held.example.net."]);
+		expect(status.policy.source).toBe("default");
+	});
+
+	it("is the command server.stats", async () => {
+		expect(await t.actions.act("server.stats", [], PERSON)).toMatchObject({ resolver: false });
+	});
+});
+
+describe("flush and dump", () => {
+	it("are an administrator's, and a read-only one may only look", async () => {
+		for (const who of [null, PERSON]) {
+			await expect(flush(who)).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+			await expect(dump(who)).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+		}
+		await expect(flush(READER)).rejects.toMatchObject({ code: "read-only" });
+		expect(await dump(READER)).toBeTruthy();
+		expect(await flush(ADMIN)).toEqual({ removed: 0, displaced: 0 });
+		expect(await dump(ADMIN)).toBeTruthy();
+	});
+
+	it("flush takes the place of a call that is under way, and its answer is not kept", async () => {
+		await push(t);
+		const { start } = await import("../src/lib/running.mjs");
+		const { wire } = await import("../src/lib/engine/codec.mjs");
+		const resolver = createResolver();
+		const held = resolver.hold("www.example.net.");
+		const engine = start({ wire: wire(), resolve: resolver.resolve });
+		const asked = ask(engine, { name: "www.example.net." });
+		expect(await flush(ADMIN)).toEqual({ removed: 0, displaced: 1 });
+		held.release({ answers: [{ name: "www.example.net.", type: 1, class: 1, ttl: 300, data: { address: "10.0.10.9" } }] });
+		await asked;
+		expect((await dump(ADMIN)).entries).toEqual([]);
+	});
+});
+
+describe("who else may call the leaves", () => {
+	it("refuses another extension each of them", async () => {
+		for (const call of [() => self.server.status(), () => self.server.cache.flush(), () => self.server.cache.dump(), () => self.server.names.kept({ name: "local" })]) {
+			await expect(t.run(async () => call())).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+		}
+	});
+});
+
+describe("disable and enable", () => {
+	it("leaves no engine in between and makes a new one, empty until pushed", async () => {
+		await push(t);
+		const before = await engineOf();
+		const id = t.hostEvents.filter((e) => e.event === "ext:activated").map((e) => e.payload?.id).find((x) => /(^|\.)server$/.test(x ?? ""));
+		expect((await t.setEnabled(id, false)).ok).toBe(true);
+		expect(await engineOf()).toBeNull();
+		expect(await ask(before)).toBeNull();
+		expect((await t.setEnabled(id, true)).ok).toBe(true);
+		const after = await engineOf();
+		expect(after).not.toBeNull();
+		expect(after).not.toBe(before);
+		expect(after.status().ready).toBe(false);
+	});
+});
