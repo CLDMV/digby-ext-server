@@ -37,8 +37,8 @@ export const peek = () => held;
  * @param {() => object|undefined} options.reach the resolver's leaves, or undefined
  * @param {(fn: () => any) => any} options.apart runs a function as the server's own work: a packet arrives in no call of ours
  * @param {() => number} options.now milliseconds
- * @param {(names: string[]|null) => void} [options.changed] the checks of these domains were switched off or on; null: nobody can
- *   say of which
+ * @param {(names: string[]|null, all: boolean) => void} [options.changed] the checks of these domains were switched off or on;
+ *   null: nobody can say of which. `all`: nothing that was kept may be used
  */
 export function createUpstream({ reach, apart, now, changed = () => {} }) {
 	/** The resolver's leaves, and its function that knows its own packets: always from the same look. */
@@ -51,6 +51,8 @@ export function createUpstream({ reach, apart, now, changed = () => {} }) {
 	let told = false;
 	let toldAt = -Infinity;
 	let stopped = false;
+	/** Has the resolver answered anything yet? Before that, nothing of it is kept. */
+	let answered = false;
 	let missing;
 	const warned = new Set();
 
@@ -75,9 +77,9 @@ export function createUpstream({ reach, apart, now, changed = () => {} }) {
 
 	/**
 	 * Be told of the entries for single domains, once for each resolver: other leaves (it was mounted again) or another `own` (it was
-	 * started again, and gives another one each time) are another resolver. Once it follows, whatever was kept unchecked goes, since
-	 * nobody can say what changed while nobody followed. An `unready` alone says nothing of that: during an outage every question may
-	 * end so, and what was kept is needed then.
+	 * started again, and gives another one each time) are another resolver. Once it follows, all that was kept of the resolver goes:
+	 * nobody can say what changed while nobody followed, and an answer from a time without checking has no mark. An `unready` alone
+	 * says nothing of that: during an outage every question may end so, and what was kept is needed then.
 	 */
 	function follow() {
 		const found = surface;
@@ -90,14 +92,14 @@ export function createUpstream({ reach, apart, now, changed = () => {} }) {
 			say("the resolver can't be followed", error);
 		}
 		if (!can) return;
-		const told = ({ names }) => {
-			if (!stopped) changed(names);
+		const told = ({ names, all }) => {
+			if (!stopped) changed(names, all === true);
 		};
 		const mine = { at: found, by: arrived, off: null };
 		followed = mine;
 		mine.off = new Promise((resolve) => resolve(apart(() => found.trust.follow(told)))).then(
 			(off) => {
-				if (!stopped) changed(null);
+				if (!stopped) changed(null, answered);
 				return off;
 			},
 			(error) => {
@@ -167,7 +169,9 @@ export function createUpstream({ reach, apart, now, changed = () => {} }) {
 			throw error;
 		}
 		try {
-			return await apart(() => found.resolve(question, options));
+			const answer = await apart(() => found.resolve(question, options));
+			answered = true;
+			return answer;
 		} catch (error) {
 			const code = error?.code;
 			// the resolver's codes are in small letters; a leaf that is gone, or that we may not call, has none or one in capitals

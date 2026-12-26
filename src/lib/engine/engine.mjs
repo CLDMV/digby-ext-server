@@ -1194,14 +1194,16 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 		 * The checks of these domains were switched off or on (CLDMV/digby#16): what was kept from before goes. That is everything
 		 * at or below each name, and every answer for which its check was left out, wherever it is kept. `null`: nobody can say
 		 * which domains, so every answer for which a check was left out. The failures go too: an alias elsewhere may have failed at
-		 * one of these domains.
+		 * one of these domains. `all` (CLDMV/digby#166): everything goes, since answers from a time without checking have no mark.
 		 * @param {string[] | null} names
+		 * @param {boolean} [all]
 		 */
-		forget(names) {
+		forget(names, all = false) {
 			const flush = (what) => {
 				misses.flush(what);
 				cache.flush(what);
 			};
+			if (all) return flush({ all: true });
 			if (names === null) return flush({ unchecked: true });
 			for (const name of names) {
 				flush({ name, below: true });
