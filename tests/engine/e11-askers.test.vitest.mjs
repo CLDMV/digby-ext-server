@@ -207,10 +207,20 @@ describe("what would leave under another classifier", () => {
 		expect(env.askers.leaving(away)).toEqual([]);
 		env.ask("10.0.10.1", 60);
 		env.turn("10.0.10.1");
-		env.held.views = viewsOf(() => HOME);
+		let classified = 0;
+		const home = viewsOf(() => {
+			classified++;
+			return HOME;
+		});
+		env.held.views = home;
 		expect(env.named()).toEqual([]);
+		expect(classified).toBe(1);
 		env.held.views = null;
 		expect(env.named()).toEqual([]);
+		// the one that was there before is no new snapshot
+		env.held.views = home;
+		expect(env.named()).toEqual([]);
+		expect(classified).toBe(1);
 		env.held.views = outside();
 		expect(env.named()).toEqual(["10.0.10.1"]);
 	});

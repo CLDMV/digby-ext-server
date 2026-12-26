@@ -19,8 +19,11 @@
  * belong in the rows. It only prints.
  */
 
+import { machineNetworks } from "../../src/lib/askers-now.mjs";
 import { parseAddress } from "../../src/lib/engine/address.mjs";
 import { createAskers } from "../../src/lib/engine/askers.mjs";
+import { createNear } from "../../src/lib/engine/near.mjs";
+import { wire } from "../helpers/codec.mjs";
 
 const clock = { now: () => performance.now(), wall: () => Date.now() / 1000 };
 const HOME = { view: "home", recursion: true, internal: true, isLan: true };
@@ -48,4 +51,11 @@ const settled = time(20, () => {
 });
 const looked = time(200, () => askers.strangers());
 
-console.log(JSON.stringify({ kept: askers.size().kept, askedMicroseconds: +(asked * 1000).toFixed(3), newSnapshotMs: +settled.toFixed(3), strangersMs: +looked.toFixed(3), bytes: memory }));
+// a public address is never kept, so each of its questions is looked at anew
+const real = createAskers({ near: createNear({ standard: (octets) => wire.address.standard(octets), own: machineNetworks, clock }), views: () => held.views, clock });
+const PUBLIC = { view: "public", recursion: true, internal: false, isLan: false };
+const away = [parseAddress("203.0.113.9"), parseAddress("2001:db8::9")];
+time(200_000, (i) => real.asked(away[i & 1], "lan", PUBLIC));
+const stranger = time(1_000_000, (i) => real.asked(away[i & 1], "lan", PUBLIC));
+
+console.log(JSON.stringify({ publicMicroseconds: +(stranger * 1000).toFixed(3), kept: askers.size().kept, askedMicroseconds: +(asked * 1000).toFixed(3), newSnapshotMs: +settled.toFixed(3), strangersMs: +looked.toFixed(3), bytes: memory }));

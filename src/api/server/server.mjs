@@ -79,7 +79,7 @@ export function activate(context) {
 	}
 
 	// Who asks, for the devices in no internal view (CLDMV/digby#113): a new list, before the engine that counts into it is made. The
-	// wire surface is asked at the call, so only a question from an address that isn't inside needs `address.standard`.
+	// wire surface is asked at the call: each address that isn't in the list yet needs `address.standard`.
 	const near = createNear({ standard: (octets) => wire.address.standard(octets), own: machineNetworks, clock });
 	startAskers(createAskers({ near, views: () => current("views"), clock }));
 
