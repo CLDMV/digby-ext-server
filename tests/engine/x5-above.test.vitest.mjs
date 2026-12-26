@@ -18,7 +18,7 @@
  * asked for a signature chain.
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { alias, cut, indexOf, part, record, recSig, routed, T } from "../helpers/s3-zones.mjs";
 import { edns, env, hosted, lan, once, out, soaOf } from "../helpers/s7b-env.mjs";
@@ -85,6 +85,18 @@ describe("X5: route.above", () => {
 		expect([Object.isFrozen(prepared), "above" in prepared]).toEqual([true, false]);
 		await api.release();
 		expect(api.channel.sent.length).toBe(2);
+	});
+
+	it("x5-above 9 what lies above is looked for when a call is made, not for an answer from the cache", async () => {
+		const api = await env({ zones: [routed("fwd.example.com.", "forward")] });
+		const get = vi.spyOn(api.snap.zones.zones, "get");
+		const looked = [];
+		for (let i = 0; i < 2; i++) {
+			get.mockClear();
+			await once(api, { name: "h.fwd.example.com." });
+			looked.push(get.mock.calls.some(([zone]) => zone === "example.com."));
+		}
+		expect([looked, api.calls.length, api.calls[0].options.route.above]).toEqual([[true, false], 1, "signed"]);
 	});
 
 	it.each([
