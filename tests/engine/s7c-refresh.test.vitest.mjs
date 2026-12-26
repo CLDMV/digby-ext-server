@@ -145,6 +145,23 @@ describe("Z11 a hit from the stored octets", () => {
 		expect([api.bodies(), api.calls.length, api.prefetch().started, api.counters().fault]).toEqual([3, 2, 1, 1]);
 	});
 
+	it("a throw from refresh for the first name of a chain leaves the second name's to be tried", async () => {
+		seen.refresh = seen.hit = false;
+		const [first, target] = ["www.example.net.", "host.corp.example.com."];
+		const answers = (question, options) => (question.name === first ? follow(options, first, target, "203.0.113.7", 100) : part({ answers: [recA(target, "203.0.113.9", 100)] }));
+		const api = await make({ zones: [routed("corp.example.com.")], answers });
+		await api.fill(first);
+		for (const at of [10, 20]) {
+			api.to(at);
+			api.hit(first);
+		}
+		api.to(95);
+		seen.refresh = true;
+		expect(api.hit(first)).not.toBe(null);
+		seen.refresh = false;
+		expect(api.counters().fault).toBe(2);
+	});
+
 	for (const where of ["refresh", "hit"]) {
 		it(`a throw from ${where}: the reply is sent and one fault is counted`, async () => {
 			seen.refresh = seen.hit = false;
@@ -170,8 +187,11 @@ describe("the refreshes of one network", () => {
 			const all = () => {
 				for (const [over, from] of clients) api.ask(over, from);
 			};
-			all();
-			await api.pump();
+			// filled from one address after another: the network under test has a limit on the calls of its clients too
+			for (const [over] of clients) {
+				api.ask(over);
+				await api.pump();
+			}
 			// the second and third use of each name; the refreshes the third ones begin are left running
 			for (const ms of [10_000, 10_000, 75_000]) {
 				api.clock.advance(ms);
