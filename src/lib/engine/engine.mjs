@@ -1066,15 +1066,23 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 		if (client === undefined && view === undefined) throw lookupError("BAD_REQUEST", "lookup needs a client or a view", { field: "client" });
 		const addr = client === undefined ? null : parseAddress(client);
 		if (client !== undefined && addr === null) throw lookupError("BAD_REQUEST", "client isn't an address", { field: "client" });
-		if (refusedType(type) !== null) throw lookupError("BAD_TYPE", "that type can't be looked up", { field: "type" });
+		const unasked = () => lookupError("BAD_TYPE", "that type can't be looked up", { field: "type" });
+		if (refusedType(type) !== null) throw unasked();
 		// the client a lookup plays has EDNS and our own size, so that it can carry an extended error and isn't cut at 512 octets
-		const data = wire.encode({
-			id: 0,
-			flags: { qr: false, opcode: 0, rd: recurse },
-			rcode: 0,
-			questions: [{ name, type, class: CLASS_IN }],
-			edns: { udpSize: current.edns.size, version: 0, dnssecOk: dnssec, z: 0, options: [] }
-		});
+		let data;
+		try {
+			data = wire.encode({
+				id: 0,
+				flags: { qr: false, opcode: 0, rd: recurse },
+				rcode: 0,
+				questions: [{ name, type, class: CLASS_IN }],
+				edns: { udpSize: current.edns.size, version: 0, dnssecOk: dnssec, z: 0, options: [] }
+			});
+		} catch (err) {
+			// the name is canonical already: what the codec won't write is a reserved type
+			if (!wire.errors.is(err)) throw err;
+			throw unasked();
+		}
 		const q = queryOf({ listener, transport, facts: TRANSPORTS[transport], send: null }, data, { address: client }, null);
 		q.addr = addr;
 		q.header = headerOf(data);

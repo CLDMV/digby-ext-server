@@ -46,7 +46,7 @@ describe("lookup: what it refuses", () => {
 
 	it("looks up no type that isn't asked of a server", async () => {
 		const api = await world({ zones: ZONES });
-		for (const type of [41, 249, 250, 251, 252, 253, 254]) await expect(looked(api, { name: OWN, type })).rejects.toMatchObject({ code: "BAD_TYPE", field: "type" });
+		for (const type of [0, 41, 249, 250, 251, 252, 253, 254, 65535]) await expect(looked(api, { name: OWN, type })).rejects.toMatchObject({ code: "BAD_TYPE", field: "type" });
 		expect(api.calls).toHaveLength(0);
 	});
 
