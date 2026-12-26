@@ -125,7 +125,7 @@ After every wait the question is worked out again from the top: the client is cl
 
 **Digby's own packets.** `own(bytes, from)` looks at every query first. `false`: an ordinary query. `true`: one of ours, dropped without a reply. `"back"`: one of ours that another server passed back, answered SERVFAIL, whatever it asks.
 
-**Private zones and clients outside.** A client outside the internal networks gets SERVFAIL for a name in a private zone when the zone is switched on, switched off or failed, and no outside server is asked. So switching a zone off shows nobody that it exists, and sends none of its names out.
+**Private zones and clients outside.** A client outside the LAN gets the same reply for a name in a private zone whether that zone is switched on, switched off or failed, so switching a zone off shows nobody that it exists. Where nothing of ours that this client may see covers the name, the reply is SERVFAIL and no outside server is asked about it. (The reserved names, such as `home.arpa`, are the exception: their public proof is asked for every client.)
 
 ## Popular names are asked again before they run out (CLDMV/digby#112)
 
