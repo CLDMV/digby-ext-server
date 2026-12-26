@@ -232,7 +232,8 @@ export function createAskers({ near, views, clock }) {
 			const minute = minuteOf(settle());
 			const inside = [...table.values()].filter((entry) => placeOf(entry.client) === "inside" && busy(entry, minute));
 			const out = [];
-			for (const { entry, asked } of busiest(inside, minute).slice(0, SHOWN)) {
+			for (const { entry, asked } of busiest(inside, minute)) {
+				if (out.length === SHOWN) break;
 				const after = classified({ classify }, entry.text, entry.listener);
 				if (placeOf(after) !== "inside") out.push({ address: entry.text, listener: entry.listener, asked, before: side(entry.client), after: side(after) });
 			}
