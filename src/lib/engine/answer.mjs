@@ -27,7 +27,7 @@
 
 import { extended } from "./extended.mjs";
 import { isHosted } from "./intake.mjs";
-import { fold } from "./names.mjs";
+import { fold, followsNone } from "./names.mjs";
 import {
 	CLASS_IN,
 	TYPE_ANY,
@@ -542,13 +542,6 @@ function linked(chain, target) {
 	chain.seen.add(target);
 	return true;
 }
-
-/**
- * Whether a question of this type follows no chain: it is about the records at the name itself.
- * @param {number} type
- * @returns {boolean}
- */
-const followsNone = (type) => type === TYPE_CNAME || type === TYPE_ANY;
 
 /**
  * Where a record of the resolver leads the chain on from `name`: the folded target of a CNAME that `name` owns, else null.

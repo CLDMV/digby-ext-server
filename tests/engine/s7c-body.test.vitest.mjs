@@ -95,6 +95,25 @@ describe("the stored octets are sent", () => {
 		expect(p.fast.calls.length).toBe(4);
 	});
 
+	it("the rate limiter counts it under the same kind and name, and a slipped reply has the same octets", async () => {
+		const answers = (question) => part({ rcode: question.name.startsWith("gone") ? 3 : 0, authorities: [recSoa("example.net.")] });
+		const p = await pair({ seen, policy: { rrl: { rate: 1, window: 5, slip: 1 } }, answers });
+		const names = ["no1.example.net.", "no2.example.net.", "gone.example.net."];
+		for (const name of names) await p.ask({ name });
+		p.advance(10_000);
+		const got = [];
+		for (const name of names) {
+			const one = await p.ask({ name });
+			got.push([one.same, ...one.bodies, p.fast.counters().truncated.limited]);
+		}
+		// the second "no such type" of the zone is over the limit, the "no such name" counts apart
+		expect(got).toEqual([
+			[true, 1, 0, 1],
+			[true, 1, 0, 2],
+			[true, 1, 0, 2]
+		]);
+	});
+
 	// the misses refuse such an answer, so none is kept and `whole` isn't asked: "whole itself" below asks it
 	it("never for a chain that comes back to a name: SERVFAIL every time", async () => {
 		const answers = (question) => {
@@ -163,6 +182,34 @@ describe("what of ours makes it the long way", () => {
 			expect(p.fast.calls.length).toBe(2);
 		});
 	}
+
+	it("a zone switched off, or on as a private one, after the bodies exist: 60 s at most for who may see it", async () => {
+		const p = await pair({ seen, answers: address() });
+		const zone = "example.net.";
+		/** For a client on the LAN and one outside: the first record, and the stored bodies sent. */
+		const both = async () => {
+			const lines = [];
+			for (const source of [lan(), out()]) {
+				const got = await p.ask({ name: WWW }, source);
+				expect(got.same).toBe(true);
+				lines.push(`${got.reply.answers[0]} | ${got.bodies}`);
+			}
+			return lines;
+		};
+		const kept = `${WWW} 300 A 203.0.113.7 | 1,0`;
+		const limited = `${WWW} 60 A 203.0.113.7 | 0,0`;
+		await both();
+		expect(await both()).toEqual([kept, kept]);
+		p.push([], undefined, [{ zone, hidden: true }]);
+		expect(await both()).toEqual([limited, kept]);
+		p.push([], undefined, [{ zone, hidden: false }]);
+		expect(await both()).toEqual([limited, limited]);
+		p.push([hosted(zone, { [WWW]: host("10.0.10.5") }, { hidden: true })]);
+		expect((await both()).map((line) => line.replace(/ [0-9]+ A/, ""))).toEqual([`${WWW} 10.0.10.5 | 0,0`, `${WWW} 203.0.113.7 | 1,0`]);
+		p.push([]);
+		expect(await both()).toEqual([kept, kept]);
+		expect(p.fast.calls.length).toBe(2);
+	});
 
 	it("an alias of ours to an outside name keeps the alias in front", async () => {
 		const p = await pair({ seen, zones: [ours({ "al.example.com.": alias(WWW) })], answers: address() });

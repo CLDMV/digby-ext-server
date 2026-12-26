@@ -30,6 +30,13 @@ export function fold(name) {
 }
 
 /**
+ * Whether a question of this type follows no chain of names: CNAME (5) and ANY (255) are about the records at the name itself.
+ * @param {number} type
+ * @returns {boolean}
+ */
+export const followsNone = (type) => type === 5 || type === 255;
+
+/**
  * Walk a presentation name, one label at a time.
  * @param {string} name
  * @returns {{ starts: number[], octets: number }} each label's start offset and the octets the labels hold

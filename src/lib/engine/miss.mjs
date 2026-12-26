@@ -24,7 +24,6 @@ const TYPE_CNAME = 5;
 const TYPE_SOA = 6;
 const TYPE_DNAME = 39;
 const TYPE_RRSIG = 46;
-const TYPE_ANY = 255;
 /** Lookups that may ask servers at once (section 8.2). */
 const ISOLATED_LIMIT = 20;
 /**
@@ -169,9 +168,10 @@ function chained(answers, name, next, type) {
  * Check an answer for the shape of section 3.3.
  * @param {unknown} answer
  * @param {{ name: string, type: number }} question
+ * @param {(type: number) => boolean} followsNone - of the cache
  * @returns {boolean}
  */
-function wellFormed(answer, question) {
+function wellFormed(answer, question, followsNone) {
 	if (answer === null || typeof answer !== "object") return false;
 	const { rcode, answers, authorities, next } = answer;
 	if (!Number.isInteger(rcode) || rcode < 0 || rcode > 4095) return false;
@@ -191,7 +191,7 @@ function wellFormed(answer, question) {
 	}
 	// an error reply is a failure whatever its records say, so a badly ordered chain in one is no fault
 	if (rcode !== 0 && rcode !== 3) return true;
-	if (question.type !== TYPE_CNAME && question.type !== TYPE_ANY) return chained(answers, question.name, next, question.type);
+	if (!followsNone(question.type)) return chained(answers, question.name, next, question.type);
 	// a CNAME or ANY question is about the records at the name itself: nothing is followed, so there is no next and nothing else is owned
 	if (next !== null && next !== undefined) return false;
 	// still nothing is followed, but the DNAME a made-up CNAME came from, and its RRSIG, are sent beside it (RFC 6672 section 3.2): a
@@ -486,7 +486,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 
 	function onAnswer(call, answer) {
 		if (call.done) return;
-		if (!wellFormed(answer, call.info)) {
+		if (!wellFormed(answer, call.info, cache.followsNone)) {
 			// a lookup raises no counter (section 12.3)
 			if (!call.isolated) stats.fault++;
 			finish(call, { why: { code: null, error: null, message: null }, faulted: true });

@@ -27,7 +27,7 @@
  * prototype, so a spread or a clone of an entry does not copy the index, and nothing in the cache keeps a zones index alive.
  */
 
-import { fold, suffixes } from "./names.mjs";
+import { fold, followsNone, suffixes } from "./names.mjs";
 
 /** What an entry counts for before its records, its key and its body: the objects around them. */
 const ENTRY_BASE = 900;
@@ -202,7 +202,7 @@ function append(end, entry) {
  * @returns {string[]}
  */
 function targetsOf(answer, info) {
-	if (info.type === TYPE_CNAME || info.type === TYPE_ANY) return [];
+	if (followsNone(info.type)) return [];
 	const out = [];
 	for (const record of answer.answers) if (record.type === TYPE_CNAME) out.push(fold(record.data.target));
 	return out;
@@ -572,6 +572,9 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		 * @returns {string | null}
 		 */
 		said: saidOf,
+
+		/** Whether a question of this type follows no chain (names.mjs), for `miss.mjs`, which imports nothing. */
+		followsNone,
 
 		/**
 		 * Keep a resolver answer under the lifetimes of 8.1. An answer with no lifetime is not kept, but its entry comes

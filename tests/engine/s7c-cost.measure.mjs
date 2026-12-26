@@ -161,9 +161,10 @@ function wholeCost() {
 }
 
 const mean = await engineCost("hit", [], !BASE);
+// on the base too: what a switched-off zone costs is compared with what the same question cost before
+await engineCost("hit, one public zone switched off", [{ zone: "off.example.org.", hidden: false }], false);
 if (!BASE) {
 	if (!(mean <= MEAN)) fail(`mean above ${MEAN} us`);
-	await engineCost("hit, one public zone switched off", [{ zone: "off.example.org.", hidden: false }], false);
 	wholeCost();
 }
 if (bad) process.exit(1);

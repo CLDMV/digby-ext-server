@@ -65,9 +65,9 @@ export async function pair({ seen, zones = [], disabled = [], ...more }) {
 			fast.clock.advance(ms);
 			slow.clock.advance(ms);
 		},
-		/** New zones for both; `wrap` is put round each index (holds). */
-		push(list, wrap) {
-			const [a, b] = indexes(list, disabled, wrap);
+		/** New zones for both; `wrap` is put round each index (holds), `off` are the zones switched off from now on. */
+		push(list, wrap, off = disabled) {
+			const [a, b] = indexes(list, off, wrap);
 			fast.push(a);
 			slow.push(b);
 		}
