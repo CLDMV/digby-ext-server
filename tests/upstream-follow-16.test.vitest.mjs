@@ -62,6 +62,16 @@ describe("following the resolver's entries", () => {
 		expect([one.ended, two.followed, world.changed]).toEqual([1, 1, [null, null]]);
 	});
 
+	it("follows again when the same `own` comes with other leaves", async () => {
+		const [one, two] = [resolver(), resolver()];
+		two.leaves.listeners = one.leaves.listeners;
+		const world = make(one.leaves);
+		await world.look();
+		world.leaves = two.leaves;
+		await world.look();
+		expect([one.ended, two.followed, world.changed]).toEqual([1, 1, [null, null]]);
+	});
+
 	it("ends it when the resolver is gone, and follows the same one anew when it is back", async () => {
 		const one = resolver();
 		const world = make(one.leaves);
@@ -77,10 +87,12 @@ describe("following the resolver's entries", () => {
 	it("tries again at the next look when following failed, and says nothing changed before it follows", async () => {
 		const one = resolver({ refuse: 1 });
 		const world = make(one.leaves);
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 		await world.look();
-		expect([one.followed, world.changed]).toEqual([0, []]);
+		expect([one.followed, world.changed, warn.mock.calls.length]).toEqual([0, [], 1]);
 		await world.look();
 		expect([one.followed, world.changed]).toEqual([1, [null]]);
+		warn.mockRestore();
 	});
 
 	it("follows anew when it hands over the listeners after an unready", async () => {

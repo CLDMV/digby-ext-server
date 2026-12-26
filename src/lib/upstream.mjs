@@ -45,7 +45,7 @@ export function createUpstream({ reach, apart, now, changed = () => {} }) {
 	let surface = null;
 	let arrived = null;
 	let looked = false;
-	/** What we follow the resolver's entries for single domains with: `{ by, off }`, `by` being its `own` of that time. */
+	/** What we follow the resolver's entries for single domains with: `{ at, by, off }`, its leaves and its `own` of that time. */
 	let followed = null;
 	let kept = null;
 	let told = false;
@@ -74,31 +74,33 @@ export function createUpstream({ reach, apart, now, changed = () => {} }) {
 	}
 
 	/**
-	 * Be told of the entries for single domains, once for each resolver: another `own` is another resolver. Once it follows, whatever
+	 * Be told of the entries for single domains, once for each resolver: other leaves (it was mounted again) or another `own` (it
+	 * was reloaded in place) are another resolver. Once it follows, whatever
 	 * was kept unchecked goes, since nobody can say what changed while nobody followed.
 	 */
 	function follow() {
-		if (stopped || followed?.by === arrived) return;
-		unfollow();
 		const found = surface;
+		if (stopped || (followed?.at === found && followed.by === arrived)) return;
+		unfollow();
 		let can = false;
 		try {
 			can = apart(() => typeof found.trust?.follow === "function");
-		} catch {
-			// a resolver we may not follow is one that can't be followed
+		} catch (error) {
+			say("the resolver can't be followed", error);
 		}
 		if (!can) return;
 		const told = ({ names }) => {
 			if (!stopped) changed(names);
 		};
-		const mine = { by: arrived, off: null };
+		const mine = { at: found, by: arrived, off: null };
 		followed = mine;
 		mine.off = new Promise((resolve) => resolve(apart(() => found.trust.follow(told)))).then(
 			(off) => {
 				if (!stopped) changed(null);
 				return off;
 			},
-			() => {
+			(error) => {
+				say("the resolver can't be followed", error);
 				// tried again at the next look
 				if (followed === mine) followed = null;
 				return null;
@@ -144,15 +146,17 @@ export function createUpstream({ reach, apart, now, changed = () => {} }) {
 		tell(kept);
 	}
 
+	/** A line in the log, each once. */
+	function say(what, cause) {
+		const line = `${what}: ${cause.code ?? cause.name}: ${cause.message}`;
+		if (warned.has(line)) return;
+		warned.add(line);
+		console.warn(`[digby.server] ${line}`);
+	}
+
 	/** The rejection for a resolver that isn't there. A cause is logged once: it is no ordinary absence. */
 	function unready(cause) {
-		if (cause !== undefined) {
-			const said = `${cause.code ?? cause.name}: ${cause.message}`;
-			if (!warned.has(said)) {
-				warned.add(said);
-				console.warn(`[digby.server] the resolver can't be reached: ${said}`);
-			}
-		}
+		if (cause !== undefined) say("the resolver can't be reached", cause);
 		return Object.assign(new Error("the resolver isn't there", { cause }), { code: "unready" });
 	}
 

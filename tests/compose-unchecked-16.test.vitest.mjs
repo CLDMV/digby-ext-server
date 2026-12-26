@@ -49,10 +49,10 @@ let engine;
 let id = 0;
 
 /** A query of a client at home: the reply in one line. */
-async function ask(name) {
+async function ask(name, { dnssecOk = false } = {}) {
 	const channel = createTransport(engine).udp();
 	const flags = { qr: false, opcode: 0, rd: true };
-	const edns = { udpSize: 1232, version: 0, dnssecOk: false, z: 0, options: [] };
+	const edns = { udpSize: 1232, version: 0, dnssecOk, z: 0, options: [] };
 	await channel.raw(wire.encode({ id: ++id, flags, rcode: 0, questions: [{ name, type: 1, class: 1 }], edns }), lan());
 	await vi.waitFor(() => expect(channel.sent).toHaveLength(1), { timeout: 10_000 });
 	return shown(channel.sent[0].bytes);
@@ -87,6 +87,10 @@ describe("a domain's check switched off and on again, through the server", () =>
 		await t.actions.idle();
 		await t.scheduler.run(JOB);
 		await t.scheduler.run(JOB);
+		// a failure is kept far longer than the row waits, so only the server being told ends it
+		await t.as(ADMIN).invoke("records.apply", { recordType: "server-policy", op: "create", id: UUID.TB().toString(), fields: { cache: { failure: 300 } } });
+		await t.actions.idle();
+		await t.scheduler.run("digby-ext-server.policy.changed");
 		// the resolver fetches the root's keys by itself after its start
 		await vi.waitFor(async () => expect((await ask("www.example.com.")).rcode).toBe(0), { timeout: 30_000, interval: 1000 });
 	}, 300_000);
@@ -98,8 +102,14 @@ describe("a domain's check switched off and on again, through the server", () =>
 		await changed("create", { id: entry, fields: { name: "broken.com.", kind: "unchecked", until: Math.floor(Date.now() / 1000) + 3600 } });
 		// the failure that was kept goes when the server is told
 		await vi.waitFor(async () => expect((await ask("www.broken.com.")).rcode).toBe(0), { timeout: 10_000, interval: 200 });
-		const open = await ask("www.broken.com.");
-		expect([open.ad, open.answers.length]).toEqual([false, 1]);
+		// asked with DO, so that the AD bit would be set if the answer were proven
+		const open = await ask("www.broken.com.", { dnssecOk: true });
+		expect([open.ad, open.answers.filter((line) => line.includes(" A ")).length]).toEqual([false, 1]);
+		// the job looks for the resolver again and again: the same one is not followed anew, which would drop the answer each time
+		const forgot = vi.spyOn(engine, "forget");
+		for (let i = 0; i < 3; i++) await t.scheduler.run("digby-ext-server.policy.changed");
+		expect(forgot).not.toHaveBeenCalled();
+		forgot.mockRestore();
 
 		await changed("delete", { id: entry });
 		await vi.waitFor(async () => expect((await ask("www.broken.com.")).rcode).toBe(2), { timeout: 10_000, interval: 200 });
