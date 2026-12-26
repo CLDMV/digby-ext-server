@@ -312,6 +312,8 @@ export function createCache({ clock, policy, reply, format, stats }) {
 	const ring = makeRing();
 	let total = 0;
 	let seq = 0;
+	/** How often what was kept unchecked has been dropped: a call or an entry from before has a lower one (`lapsed`). */
+	let era = 0;
 	let closed = false;
 
 	/** A record as a line of text. One that can't be written out must not take the page, and every page after it, with it. */
@@ -480,9 +482,13 @@ export function createCache({ clock, policy, reply, format, stats }) {
 	}
 
 	/** See `matcher` in the object below. */
-	function matcher({ name, view, below } = {}) {
+	function matcher({ name, view, below, unchecked } = {}) {
 		const wanted = name === undefined ? null : fold(name);
-		return (info) => {
+		const left = typeof unchecked === "string" ? fold(unchecked) : null;
+		const listed = (each) => left === null || fold(each) === left;
+		return (info, answer) => {
+			// an answer is matched by its list; a running call has none yet, so it is matched whatever it will say
+			if (unchecked !== undefined && answer !== undefined && answer?.unchecked?.some(listed) !== true) return false;
 			if (view !== undefined && info.view !== view) return false;
 			if (wanted === null) return true;
 			const own = fold(info.name);
@@ -504,6 +510,7 @@ export function createCache({ clock, policy, reply, format, stats }) {
 			targets: answer === null ? [] : targetsOf(answer, info),
 			last: null,
 			stored: now,
+			born: extra?.born ?? era,
 			expires: now + ttl * 1000,
 			retry: 0,
 			body: null,
@@ -734,6 +741,16 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		 */
 		matcher,
 
+		/** The number a call takes when it starts, for `lapsed`. */
+		era: () => era,
+
+		/**
+		 * Was this part asked for before a flush by `unchecked`, and was a check left out for it? Then no query uses it any more,
+		 * one that has held it since before the flush neither.
+		 * @param {{ born: number, unchecked?: string[] }} part
+		 */
+		lapsed: (part) => part.born < era && part.unchecked !== undefined,
+
 		/**
 		 * Empty the cache, or take out what matches. Nothing given empties it; `below` takes everything under the name.
 		 * Call `miss.flush` with the same argument first.
@@ -742,9 +759,10 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		 */
 		flush(what = {}) {
 			const matches = matcher(what);
+			if (what.unchecked !== undefined) era++;
 			let removed = 0;
 			for (const entry of [...entries.values()]) {
-				if (!matches(entry.info)) continue;
+				if (!matches(entry.info, entry.answer)) continue;
 				remove(entry);
 				removed++;
 			}

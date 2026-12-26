@@ -402,7 +402,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 		if (outcome.abort) call.controller.abort();
 		// null: asked nothing. An empty list: asked too much to note, which `cache.check` takes for no other zones.
 		const asked = call.overflow || call.asked.size > 0 ? [...call.asked.values()] : null;
-		const detail = { asked, zones: call.zones, address: call.address, stop: call.stop };
+		const detail = { asked, zones: call.zones, address: call.address, stop: call.stop, born: call.born };
 		let entry = null;
 		let faulted = outcome.faulted === true;
 		// a failure the engine made itself has no `kept`, and is kept
@@ -555,6 +555,7 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 			waiters: new Set(),
 			asked: new Map(),
 			overflow: false,
+			born: cache.era(),
 			place: false,
 			timer: null,
 			done: false

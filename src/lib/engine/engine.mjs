@@ -195,6 +195,8 @@ function partOf(entry, stale, fetched) {
 		authorities: [...said.authorities],
 		authenticated: said.authenticated === true,
 		next: said.next ?? null,
+		unchecked: said.unchecked,
+		born: entry.born,
 		stored: entry.stored,
 		asked: entry.asked,
 		size: entry.base,
@@ -650,7 +652,7 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 	 */
 	function partOver(touch, parts, key, query) {
 		let part = parts.get(key) ?? null;
-		if (part !== null && !cache.check(part, query)) {
+		if (part !== null && (cache.lapsed(part) || !cache.check(part, query))) {
 			parts.delete(key);
 			part = null;
 		}
@@ -1186,6 +1188,24 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 				return { removed, displaced };
 			},
 			dump: (page) => cache.dump(page)
+		},
+
+		/**
+		 * The checks of these domains were switched off or on (CLDMV/digby#16): what was kept from before goes. That is everything
+		 * at or below each name, and every answer for which its check was left out, wherever it is kept. `null`: nobody can say
+		 * which domains, so every answer for which a check was left out.
+		 * @param {string[] | null} names
+		 */
+		forget(names) {
+			const flush = (what) => {
+				misses.flush(what);
+				cache.flush(what);
+			};
+			if (names === null) return flush({ unchecked: true });
+			for (const name of names) {
+				flush({ name, below: true });
+				flush({ unchecked: name });
+			}
 		},
 
 		/** Stop for good: nothing more is answered, and nothing is left held. */

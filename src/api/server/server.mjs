@@ -97,7 +97,10 @@ function begin(context, wire) {
 	// The resolver is optional and may start later than the server, so nothing is asked of it here. Without a host (a test's
 	// stand-in) there is none.
 	const apart = self.host?.principal?.hold((fn) => fn());
-	const upstream = apart === undefined ? null : createUpstream({ reach: () => self.resolver, apart, now: () => performance.now() });
+	const upstream =
+		apart === undefined
+			? null
+			: createUpstream({ reach: () => self.resolver, apart, now: () => performance.now(), changed: (names) => running()?.forget(names) });
 	holdUpstream(upstream);
 	start({ wire, resolve: upstream?.resolve, own: upstream?.own });
 	const query = self.host.records.query;
@@ -119,7 +122,12 @@ function begin(context, wire) {
 	);
 	// Both jobs are made here, so they are this package's own work.
 	const { once, every } = self.host.scheduler;
-	const jobs = [once(0, reader.run, { name: "digby-ext-server.policy.boot" }), every(EVERY, reader.run, { name: "digby-ext-server.policy.changed" })];
+	// The same turn looks for the resolver: one that was started anew has to be followed also when no question goes to it.
+	const look = () => {
+		upstream?.look();
+		return reader.run();
+	};
+	const jobs = [once(0, reader.run, { name: "digby-ext-server.policy.boot" }), every(EVERY, look, { name: "digby-ext-server.policy.changed" })];
 	offs.push(...jobs.map((job) => () => job.cancel()));
 
 	context.commands.register("server.stats", self.server.status);

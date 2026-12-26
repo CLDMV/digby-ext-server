@@ -37,12 +37,16 @@ export const peek = () => held;
  * @param {() => object|undefined} options.reach the resolver's leaves, or undefined
  * @param {(fn: () => any) => any} options.apart runs a function as the server's own work: a packet arrives in no call of ours
  * @param {() => number} options.now milliseconds
+ * @param {(names: string[]|null) => void} [options.changed] the checks of these domains were switched off or on; null: nobody can
+ *   say of which
  */
-export function createUpstream({ reach, apart, now }) {
+export function createUpstream({ reach, apart, now, changed = () => {} }) {
 	/** The resolver's leaves, and its function that knows its own packets: always from the same look. */
 	let surface = null;
 	let arrived = null;
 	let looked = false;
+	/** What we follow the resolver's entries for single domains with: `{ by, off }`, `by` being its `own` of that time. */
+	let followed = null;
 	let kept = null;
 	let told = false;
 	let toldAt = -Infinity;
@@ -64,7 +68,48 @@ export function createUpstream({ reach, apart, now }) {
 		} catch (error) {
 			missing = error;
 		}
+		if (surface === null) unfollow();
+		else follow();
 		return surface;
+	}
+
+	/**
+	 * Be told of the entries for single domains, once for each resolver: another `own` is another resolver. Once it follows, whatever
+	 * was kept unchecked goes, since nobody can say what changed while nobody followed.
+	 */
+	function follow() {
+		if (stopped || followed?.by === arrived) return;
+		unfollow();
+		const found = surface;
+		let can = false;
+		try {
+			can = apart(() => typeof found.trust?.follow === "function");
+		} catch {
+			// a resolver we may not follow is one that can't be followed
+		}
+		if (!can) return;
+		const told = ({ names }) => {
+			if (!stopped) changed(names);
+		};
+		const mine = { by: arrived, off: null };
+		followed = mine;
+		mine.off = new Promise((resolve) => resolve(apart(() => found.trust.follow(told)))).then(
+			(off) => {
+				if (!stopped) changed(null);
+				return off;
+			},
+			() => {
+				// tried again at the next look
+				if (followed === mine) followed = null;
+				return null;
+			}
+		);
+	}
+
+	function unfollow() {
+		const was = followed;
+		followed = null;
+		was?.off.then((off) => off && apart(off)).catch(() => {});
 	}
 
 	function forget() {
@@ -92,6 +137,8 @@ export function createUpstream({ reach, apart, now }) {
 		if (stopped || kept === null) return;
 		const at = now();
 		if (at - toldAt < AGAIN) return;
+		// It may have started anew with the same `own`: follow it anew.
+		unfollow();
 		if (find() === null) return;
 		toldAt = at;
 		tell(kept);
@@ -153,6 +200,7 @@ export function createUpstream({ reach, apart, now }) {
 	function stop() {
 		if (stopped) return;
 		stopped = true;
+		unfollow();
 		if (told) tell([]);
 	}
 
@@ -163,5 +211,13 @@ export function createUpstream({ reach, apart, now }) {
 		return find() !== null;
 	}
 
-	return Object.freeze({ resolve, own, listeners, there, stop });
+	// For the server's job: a resolver that was switched off or started anew is seen without any question for it, and without
+	// that an answer from the cache would never ask.
+	function look() {
+		if (stopped) return;
+		forget();
+		find();
+	}
+
+	return Object.freeze({ resolve, own, listeners, there, look, stop });
 }
