@@ -241,9 +241,9 @@ The server makes its engine when it starts. Without a resolver every question th
 | Command | Answers | Who may run it |
 |---|---|---|
 | `server.stats` | the state of the engine, and `policy: { source, error, current }` | signed-in people |
-| `server.lookup` | what a device, or a view, would be answered for a name now; see [Looking a name up](#looking-a-name-up) | signed-in people; `source` and `elapsed` for administrators only |
+| `server.lookup` | what a device, or a view, would be answered for a name now; see [Looking a name up](#looking-a-name-up) | signed-in people for what your own zones answer; everything else, `source` and `elapsed` for administrators only |
 | `server.cache.flush` | `{ removed, displaced }`; takes `{ name, view, below }`, and empties everything without them. A name may be written with or without the last dot; one that isn't a domain name is `BAD_NAME`, and an argument that isn't such an object, or has another key, is `BAD_ARGUMENT` | administrators whose key may write. A read-only one is refused `read-only` |
-| `server.cache.dump` | one page of what is kept, `{ entries, next }`; takes `{ after, limit }` | administrators, read-only ones included. It shows what clients looked up |
+| `server.cache.dump` | one page of what is kept, `{ entries, next }`; takes `{ after, limit }` | administrators, read-only ones included. It shows what clients looked up. A record that can't be written out is shown as `; a record that can't be written out` |
 
 `server.names.kept({ name })` is a leaf without a command: true when the name is one of those that [never leave your network](#names-that-never-leave-your-network), whether or not a zone of yours covers it. A name that isn't a domain name is `BAD_NAME`. Every leaf is refused to other extensions.
 
@@ -289,15 +289,16 @@ One of `client` and `view` is needed. The device played sends EDNS with the serv
 
 **It leaves no trace.** A lookup counts in no statistic and no rate limit, doesn't mark a kept answer as used or bring on an early refresh, and keeps nothing: a server it asks for itself gets a call that no device's question joins and whose answer is not stored. It does use what is already kept, and waits for a call that a device's question has under way. Where an expired answer is kept, a device may be given it at once, or before a slow server answers, while a lookup asks and can show the newer one. At most 20 lookups are with servers at once, those that wait for a device's call among them; the next one is `BUSY`.
 
-**Seeing what another view sees is intended,** private names included. Where an answer came from and how long it took are told to administrators only, since "from the cache" says that somebody looked the name up. The reply itself still shows as much to anybody signed in, for any view: a kept answer has lower TTLs, and with `recurse: false` an outside name is answered only when it is kept.
+**What only administrators may look up.** Anybody signed in may look up what your own zones answer by themselves, for any client or view, private names included: they can read those records anyway. Everything else is for administrators, one with a read-only key included, and is refused with `PERMISSION_DENIED`: names on the internet, names in a forward or stub zone, names below a delegation, and a name of yours whose CNAME leads out of your zones. The TTLs of such an answer, or with `recurse: false` that there is one at all, show what somebody at home looked up lately. The refusal comes before the memory is looked at and is always the same, so it says nothing about that. Where an answer came from (`source`) and how long it took (`elapsed`) are told to administrators only.
 
 | Refusal | When |
 |---|---|
 | `BAD_REQUEST` | neither `client` nor `view`, an address that isn't one, or a field it doesn't take |
 | `BAD_NAME`, `BAD_TYPE`, `UNKNOWN_VIEW` | that field is wrong |
 | `NOT_READY` | the server isn't running, or has no views and zones yet |
-| `BUSY` | 20 lookups are already asking servers or waiting for a device's call |
-| `READ_ONLY` | the installation may send nothing. An expired answer is not given; an administrator is told that there is one. Where a device asked for the same name moments before and nothing could be sent, the failure is still kept, and a lookup answers `SERVFAIL` as that device was answered |
+| `PERMISSION_DENIED` | the caller isn't an administrator, and your own zones don't answer this by themselves |
+| `BUSY` | 20 lookups are already asking servers or waiting for a device's call. This is about the lookups: a device would still be answered |
+| `READ_ONLY` | the installation may send nothing. An expired answer is not given; the refusal says that there is one. Where a device gets your zone's own answer without the call (a DS question at the name of a zone), a lookup shows that answer. Where a device asked for the same name moments before and nothing could be sent, the failure is still kept, and a lookup answers `SERVFAIL` as that device was answered |
 
 Don't call it from inside an action that holds the write gate: rummage sends nothing from there.
 

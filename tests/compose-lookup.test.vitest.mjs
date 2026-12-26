@@ -20,7 +20,7 @@
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { self } from "@cldmv/rummage/runtime";
-import { ADMIN, ask, compose, PERSON, push } from "./helpers/server-env.mjs";
+import { ADMIN, ask, compose, PERSON, push, READER } from "./helpers/server-env.mjs";
 import { container, zone } from "./helpers/snapshots.mjs";
 import { example } from "./helpers/s3-example.mjs";
 
@@ -87,6 +87,19 @@ describe("server.lookup", () => {
 		await expect(t.run(async () => self.server.lookup(EXAMPLE))).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
 	});
 
+	it("refuses anybody but an administrator what our own zones don't answer, in the same words each time", async () => {
+		const said = new Set();
+		for (const over of [APP, { ...APP, recurse: false }, { ...APP, view: "guest" }, { ...EXAMPLE, name: "out.example.com" }, { ...EXAMPLE, name: "h.sub.example.com" }]) {
+			said.add(await lookup(over, PERSON).then(() => `answered ${over.name}`, (err) => `${err.code} ${err.message}`));
+		}
+		expect([...said]).toEqual([expect.stringMatching(/^PERMISSION_DENIED [^.]*$/)]);
+		// our own zones, through anybody's eyes
+		expect((await lookup({ name: "www.example.com", type: "A", view: "guest" }, PERSON)).answers).toEqual(["www.example.com. 3600 IN A 10.0.10.20"]);
+		// a caller can't grant it
+		await expect(lookup({ ...APP, outside: true }, PERSON)).rejects.toMatchObject({ code: "BAD_REQUEST", field: "outside" });
+		expect(Object.hasOwn(await lookup(EXAMPLE, READER), "source")).toBe(true);
+	});
+
 	it("refuses what it doesn't take, each with its field", async () => {
 		const bad = async (over, code, field) => await expect(lookup({ ...EXAMPLE, ...over })).rejects.toMatchObject({ code, field });
 		await bad({ name: "" }, "BAD_NAME", "name");
@@ -122,7 +135,7 @@ describe("server.lookup", () => {
 		let spy;
 		afterEach(() => spy?.mockRestore());
 
-		it("is READ_ONLY, and only an administrator hears of the expired answer", async () => {
+		it("is READ_ONLY with the age of the expired answer, and anybody else is refused before that", async () => {
 			const real = performance.now.bind(performance);
 			spy = vi.spyOn(performance, "now").mockImplementation(() => real() + ahead);
 			let may = true;
@@ -135,7 +148,8 @@ describe("server.lookup", () => {
 			// three hours and the second the answer lived
 			ahead = 10_801_500;
 			await expect(lookup(APP)).rejects.toMatchObject({ code: "READ_ONLY", message: "Nothing may be sent. An answer that expired 3 hours ago is in the cache." });
-			await expect(lookup(APP, PERSON)).rejects.toMatchObject({ code: "READ_ONLY", message: "Nothing may be sent." });
+			await expect(lookup(APP, READER)).rejects.toMatchObject({ code: "READ_ONLY", message: "Nothing may be sent. An answer that expired 3 hours ago is in the cache." });
+			await expect(lookup(APP, PERSON)).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
 		});
 	});
 });
