@@ -270,7 +270,8 @@ describe("the server with the real resolver", () => {
 		heard.router.length = 0;
 		const names = Array.from({ length: 10 }, (_, i) => `n${i}.lan.example.com.`);
 		const at = performance.now();
-		const replies = await Promise.all(names.map((name, i) => ask(name, { from: lan(60 + i) })));
+		// each from a network of its own: error replies are limited for each /24
+		const replies = await Promise.all(names.map((name, i) => ask(name, { from: { address: `10.0.${20 + i}.1`, port: 40000 } })));
 		expect(performance.now() - at).toBeLessThan(1000);
 		expect(replies.map((reply) => reply.rcode)).toEqual(names.map(() => 2));
 		// the relayed query is answered "back" by Digby, so it never comes to the router a second time

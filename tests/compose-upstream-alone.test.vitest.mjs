@@ -31,6 +31,8 @@ describe("the server with no resolver in the host", () => {
 		const warn = vi.spyOn(console, "warn");
 		const t = await compose();
 		try {
+			// nothing brought it in: the manifest doesn't require it
+			expect(t.api.resolver).toBeUndefined();
 			await t.api.server.snapshot.set("views", sides());
 			await t.api.server.snapshot.zones.set(container({ zones: [hosted("example.net.", { "www.example.net.": host("10.0.10.20") })] }));
 			const channel = createTransport(await engineOf()).udp();
