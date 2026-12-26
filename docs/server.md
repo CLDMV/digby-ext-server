@@ -28,8 +28,12 @@ The server half is where DNS answers are produced and where the views classifier
   the registrant whose leaf is `project.drive.scope`). Every other caller, extension or client, is refused
   `PERMISSION_DENIED` by the host before the leaf runs. The allow path is proven in views' own composed suites;
   no suite composes a stand-in under either package.
-- **The pointer** lives in `src/lib/state.mjs` (`setCurrent` / `current` / `clearPointers`), server-internal:
-  no leaf publishes a getter, and the future query path reads `current(kind)` like the rest of the lib. The
+- **`snapshot.served()`** (`src/api/server/snapshot/served.mjs`) answers `{ views: version | null }` from the same
+  pointer: the version of the classifier the server answers with, `null` while it has none. It needs no running
+  engine and names no address. It is granted to `@cldmv/digby-ext-views` only (CLDMV/digby#159): views asks
+  while it has a failed or stuck run to report.
+- **The pointer** lives in `src/lib/state.mjs` (`setCurrent` / `current` / `clearPointers`): no leaf hands the
+  snapshot out, and the query path reads `current(kind)` like the rest of the lib. The
   pointer is cleared at `activate`, so a fresh boot fails closed until views pushes a classifier.
 
 ## The zones (CLDMV/digby#13)

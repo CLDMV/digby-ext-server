@@ -20,7 +20,7 @@
  * resolves it as mountPathOf(ext) + "." + entry) — and it is not in `public`: every other caller, extension or
  * client, is refused PERMISSION_DENIED by the host before this code runs. The leaf validates the shape and
  * stores the snapshot as the current pointer for `kind` in `src/lib/state.mjs`; a second set replaces the
- * pointer. There is no published getter: the server reads the pointer through its lib's `current(kind)`.
+ * pointer. No leaf hands the snapshot out (`snapshot.served` says its version): the server reads the pointer through its lib's `current(kind)`.
  */
 
 import { answer } from "@cldmv/rummage/answer";

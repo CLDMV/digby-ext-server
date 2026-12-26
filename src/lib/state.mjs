@@ -16,7 +16,7 @@
 /**
  * @fileoverview The server's module-state pointers (CLDMV/digby#63 §12.1): the one current snapshot per kind —
  * the compiled views classifier arrives through the granted `snapshot.set` leaf and lands here. The pointer is
- * server-internal: no leaf publishes a getter, and the future query path (the server design, G1) reads it through
+ * server-internal: no leaf hands the snapshot out (`snapshot.served` says its version), and the future query path (the server design, G1) reads it through
  * {@link current} like the rest of this package's lib. A leaf's module is per-instance, but a `lib/` import is
  * shared, so the pointer is the same object for every composed leaf of this package. `clearPointers` runs at
  * activate: a fresh boot starts with no snapshot, and the query path must fail closed until views pushes one.

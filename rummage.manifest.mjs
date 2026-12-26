@@ -68,6 +68,8 @@ export default {
 		"snapshot.zones.hold": ["@cldmv/digby-ext-zones"],
 		"snapshot.zones.release": ["@cldmv/digby-ext-zones"],
 		// Who would stop being inside under a classifier that isn't saved yet (CLDMV/digby#113): views asks before it saves.
-		"askers.leaving": ["@cldmv/digby-ext-views"]
+		"askers.leaving": ["@cldmv/digby-ext-views"],
+		// Which classifier the server answers with (CLDMV/digby#159): views asks while it has a fault to report.
+		"snapshot.served": ["@cldmv/digby-ext-views"]
 	}
 };
