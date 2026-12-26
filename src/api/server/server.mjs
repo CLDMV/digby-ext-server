@@ -31,6 +31,7 @@ import { settings as _settingsSchema } from "../../../sql/settings.mjs";
 import { machineNetworks, startAskers } from "../../lib/askers-now.mjs";
 import { createAskers } from "../../lib/engine/askers.mjs";
 import { createNear } from "../../lib/engine/near.mjs";
+import { createFirst, holdFirst } from "../../lib/first.mjs";
 import { clear as clearHolds } from "../../lib/holds.mjs";
 import { createPolicyReader, holdPolicyReader, policyReader } from "../../lib/policy-record.mjs";
 import { clock, running, start, stop } from "../../lib/running.mjs";
@@ -121,6 +122,8 @@ function begin(context, wire) {
 		warn: (line) => console.warn(line)
 	});
 	holdPolicyReader(reader);
+	// since when each finding has been there (CLDMV/digby#18)
+	holdFirst(createFirst({ now: Date.now }));
 
 	// A listener only marks: a job made in it would belong to whoever's save set it off, for as long as it runs.
 	offs.push(
@@ -149,6 +152,7 @@ export function deactivate() {
 	// extension's jobs at its deactivate).
 	while (offs.length) offs.shift()?.();
 	holdPolicyReader(null);
+	holdFirst(null);
 	// The engine first: closing it ends its calls to the resolver over their signal. Then the way to the resolver.
 	stop();
 	startAskers();

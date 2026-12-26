@@ -315,6 +315,17 @@ A device with a private address that no internal view covers gets no names from 
 
 `server.stats` gives administrators `askers: { strangers, kept, missed }`: at most 64 strangers, the busiest first, each with `address`, `listener`, `asked`, `refused`, `reason` and `since` (seconds). A change of the views shows at once, before the address asks again. An address leaves the list when it is inside again, or after a day without a question; a full table can push it off sooner. When the table is full, 512 addresses stay: first the 64 that have been strangers the longest, then those that have asked over the longest time, so a burst of new addresses pushes off none that has been here for hours. The list is in memory only, holds at most 1,024 addresses (`missed` counts the questions it had no room for), and is empty after a restart.
 
+## What the health page is told
+
+`server.findings` (CLDMV/digby#18) gives the health extension what is wrong with the DNS server, from memory. It names addresses of devices, so it is for that extension alone: it isn't in `public` and isn't a command. While the server isn't running it fails with `NOT_READY`, never with an empty list, which would say that all is well.
+
+| Finding | Weight | Begins | Ends | `reason` |
+|---|---|---|---|---|
+| `server.policy`, subject `policy` | risk | the policy record can't be used, see [The policy](#the-policy) | it is read and passes | `damaged` with the field, or `unread` |
+| `server.stranger`, subject the address | outage | the address is a [stranger](#private-addresses-that-count-as-strangers) | it is inside, or silent for a day | `outside`, or `recursion` when that holds on every listener |
+
+`since` of a stranger is the earliest on any listener. `since` of the policy's finding is when the health page first asked and found it, and begins anew after a restart. The texts are in `i18n/`; a message, which leaves the house, names no address and no setting.
+
 ## Checking by hand
 
 The commands to check a running server with are in [Commands](#commands), and `server.lookup` above shows what a device would get.

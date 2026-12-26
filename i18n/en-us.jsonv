@@ -1,0 +1,50 @@
+/**
+ *
+ *	@Project: @cldmv/digby-ext-server
+ *	@Filename: i18n/en-us.jsonv
+ *	@Date: 2026-12-25T22:00:00-08:00 (1798264800)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-25T22:00:00-08:00 (1798264800)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+{
+	server: {
+		// What the health page shows (CLDMV/digby#18). A message leaves the house: it has no placeholder and names nothing.
+		finding: {
+			policy: {
+				page: {
+					damaged: "The setting {field} of the DNS server is damaged. Digby goes on with the settings from before, or with its defaults after a restart.",
+					unread: "The settings of the DNS server couldn't be read. Digby goes on with the settings from before, or with its defaults after a restart."
+				},
+				message: {
+					damaged: "Digby can't read its settings for answering. It goes on with the ones before, or with its defaults.",
+					unread: "Digby can't read its settings for answering. It goes on with the ones before, or with its defaults."
+				},
+				steps: {
+					damaged: "Save the settings of the DNS server again. Digby takes them over by itself.",
+					unread: "Digby tries again by itself. If it stays, save the settings of the DNS server again."
+				}
+			},
+			stranger: {
+				page: {
+					outside: "{address} asks Digby for names but isn't in an internal view.",
+					recursion: "{address} is in an internal view that may not look up names on the internet."
+				},
+				message: {
+					outside: "A device or your router asks Digby for names but is treated as a stranger. Names on the internet fail behind it.",
+					recursion: "A device or your router asks Digby for names but is treated as a stranger. Names on the internet fail behind it."
+				},
+				steps: {
+					outside: "Open Views and add the address to an internal view. If it's meant to be so, acknowledge this.",
+					recursion: "Open Views and allow that view to look up names on the internet, or move the address to one that may. If it's meant to be so, acknowledge this."
+				}
+			}
+		}
+	}
+}
