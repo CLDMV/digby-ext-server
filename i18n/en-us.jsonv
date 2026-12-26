@@ -26,14 +26,14 @@
 					unreadable: "Encrypted DNS is closed: a file of its certificate can't be read.",
 					mismatch: "Encrypted DNS is closed: the key and the certificate don't belong together.",
 					unknown: "Digby can't say yet whether the certificate for encrypted DNS is good.",
-					self: "The certificate for encrypted DNS is self-signed. Phones refuse it.",
+					self: "The certificate for encrypted DNS is self-signed. Devices that use {name} refuse it unless they were set up to trust it.",
 					early: "The certificate for encrypted DNS is only valid from {from}. Devices that use {name} have no DNS until then.",
 					expired: "The certificate for encrypted DNS ran out on {until}. Devices that use {name} have no DNS now.",
 					name: "The certificate for encrypted DNS isn't for {name}. Devices that use {name} refuse it.",
 					address: "Digby has no address record for {name}, so devices can't find it.",
 					refused: "The renewed certificate wasn't accepted: {why}. The old one is valid until {until}.",
 					soon: "The certificate for encrypted DNS runs out on {until}. It is usually renewed before now.",
-					good: "The certificate for {name} is good until {until}."
+					good: "The certificate is for {name} and valid until {until}. Digby can't tell whether your devices trust its issuer."
 				},
 				steps: {
 					unset: "Add the certificate's two files to the app's configuration, as shown in Digby's documentation, and restart Digby.",

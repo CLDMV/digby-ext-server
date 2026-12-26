@@ -173,6 +173,8 @@ describe("E2 certificate", () => {
 			"from empty": dates("", TO),
 			"from a word": dates("soon", TO),
 			"from nothing": dates(undefined, TO),
+			"from without a zone": dates("2027-02-01T00:00:00", TO),
+			"to without a zone": dates(FROM, "2027-05-02T00:00:00"),
 			"to empty": dates(FROM, ""),
 			"to a word": dates(FROM, "soon"),
 			"to nothing": dates(FROM, undefined)
@@ -291,7 +293,7 @@ describe("E2 certificate", () => {
 			const { state, weight, values } = await judge(input);
 			if (weight === null) continue;
 			weighted++;
-			const finding = { code: "server.certificate", subject: input.name, weight, since: new Date(NOW).toISOString(), reason: state, values };
+			const finding = { code: "server.certificate", subject: "dot", weight, since: new Date(NOW).toISOString(), reason: state, values };
 			if (!/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(finding.reason)) over.push(`${state}: reason`);
 			if (finding.subject.length > 200) over.push(`${state}: subject`);
 			if (Object.keys(values).length > 20) over.push(`${state}: too many values`);

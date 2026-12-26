@@ -18,6 +18,9 @@
  * health, automatic discovery and the profile file ask `certificateState`; none of them judges by itself. Pure: it is given the
  * time and everything it looks at, keeps nothing and changes nothing.
  *
+ * `good` says that nothing is wrong that can be seen from here. Whether a device trusts the issuer, and whether the chain is complete,
+ * is not among what rummage tells.
+ *
  * A certificate that is wrong but that rummage can serve stays in service and is reported: a device that doesn't check it still gets
  * encryption.
  */
@@ -51,8 +54,10 @@ const STATES = Object.freeze([
 ]);
 
 const isText = (value) => typeof value === "string" && value !== "";
+/** A date without its zone would be read in this machine's own, and be wrong by hours. */
+const ZONE = /(?:Z|GMT|[+-]\d{2}:?\d{2})$/;
 /** The time of a date as rummage gives it, NaN when it can't be read. */
-const time = (value) => (typeof value === "string" ? Date.parse(value) : Number.NaN);
+const time = (value) => (typeof value === "string" && ZONE.test(value) ? Date.parse(value) : Number.NaN);
 const day = (at) => new Date(at).toISOString().slice(0, 10);
 
 /** What the texts name. What isn't known is left out, and no other field of the certificate gets in. */

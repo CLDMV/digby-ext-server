@@ -151,6 +151,8 @@ The first state that fits counts:
 | `soon` | less than 14 days are left, or less than a third of its lifetime if that is shorter | `risk` |
 | `good` | otherwise | none |
 
+`good` means that nothing is wrong that Digby can see. A device also checks who issued the certificate and every certificate between that issuer and this one (RFC 8310 section 8.1). Digby isn't told about those, so a certificate from an authority of your own, or one whose file lacks the certificates in between, is `good` here and may still be refused.
+
 Whether the port is open is told apart from the state, and comes from the listener alone: a good certificate can be closed, because the port is taken.
 
 **A bad certificate stays in service.** Where rummage can serve it, it does, and the state says what is wrong. A device that doesn't check the certificate still gets encryption; one that does refuses it.

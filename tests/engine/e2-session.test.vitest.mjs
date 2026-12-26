@@ -23,7 +23,7 @@ import { createSession } from "../../src/lib/engine/session.mjs";
 import { readPolicy } from "../../src/lib/engine/policy.mjs";
 import { keepalive, optionsOf, padding } from "../helpers/e1-env.mjs";
 import { bytesOf, edns, from, makeEnv, TO, wire } from "../helpers/engine-env.mjs";
-import { big, bigZones, framed, held, joined, peer, sessionEnv, settle, slow, until, withPrefix } from "../helpers/session-env.mjs";
+import { bigZones, framed, held, joined, peer, sessionEnv, settle, slow, until, withPrefix } from "../helpers/session-env.mjs";
 import { many } from "./s8-session-random-rows.mjs";
 
 const OPEN = { rrl: { rate: 0 } };
