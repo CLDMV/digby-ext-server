@@ -94,8 +94,7 @@ const resolverOf = (seed) => (question, options) => {
 	const authenticated = yes(0.4);
 	const signed = yes(0.3);
 	const soa = yes(0.75) ? [recSoa("example.net.", ttl)] : [];
-	const sign = (records) =>
-		signed ? records.flatMap((r) => [r, recSig(r.name, r.type, "example.net.", { ttl })]) : records;
+	const sign = (records) => (signed ? records.flatMap((r) => [r, recSig(r.name, r.type, "example.net.", { ttl })]) : records);
 	const dataAt = (at) => {
 		if (type === T.AAAA) return record(at, T.AAAA, { address: "2001:db8::1" }, ttl);
 		if (type === 16) return record(at, 16, { strings: [`seed ${seed}`] }, ttl);
@@ -234,10 +233,7 @@ async function faulty(folder, [file, from, to]) {
 	await cp(fileURLToPath(new URL("../../src/lib/engine/", import.meta.url)), folder, { recursive: true });
 	const code = await readFile(`${folder}${file}`, "utf8");
 	if (code.split(from).length !== 2) throw new Error(`the fault's text is not there exactly once: ${from}`);
-	await writeFile(
-		`${folder}${file}`,
-		code.replace(from, () => to)
-	);
+	await writeFile(`${folder}${file}`, code.replace(from, () => to));
 	return (await import(/* @vite-ignore */ pathToFileURL(`${folder}engine.mjs`).href)).createEngine;
 }
 
