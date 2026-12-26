@@ -29,7 +29,7 @@ import { self } from "@cldmv/rummage/runtime";
 import { setupSettings } from "@cldmv/rummage/storage";
 import { settings as _settingsSchema } from "../../../sql/settings.mjs";
 import { clear as clearHolds } from "../../lib/holds.mjs";
-import { createPolicyReader, holdPolicyReader } from "../../lib/policy-record.mjs";
+import { createPolicyReader, holdPolicyReader, policyReader } from "../../lib/policy-record.mjs";
 import { running, start, stop } from "../../lib/running.mjs";
 import { clearPointers } from "../../lib/state.mjs";
 // Uncomment when you have tables to query:
@@ -91,8 +91,10 @@ function begin(context, wire) {
 	const query = self.host.records.query;
 	const reader = createPolicyReader({
 		query: () => query("server-policy"),
-		// a read that ends after a deactivate has nothing to give its policy to
-		apply: (policy) => running()?.configure(policy),
+		// a read that ends after its activation has gone gives its policy to nobody, not to the engine of the next one
+		apply: (policy) => {
+			if (policyReader() === reader) running()?.configure(policy);
+		},
 		warn: (line) => console.warn(line)
 	});
 	holdPolicyReader(reader);

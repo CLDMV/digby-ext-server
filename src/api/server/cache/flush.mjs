@@ -28,6 +28,10 @@ export async function flush(what) {
 	await self.host.admin.require("server.cache.flush");
 	if (!(await self.host.edit.allowed())) throw self.host.errors.answer("read-only", "server.cache.flush: refused: the caller is read-only");
 	const engine = ready();
+	// anything else holds no name, and would empty everything
+	if (what !== undefined && what !== null && (typeof what !== "object" || Array.isArray(what))) {
+		throw self.host.errors.answer("BAD_ARGUMENT", "server.cache.flush takes { name, view, below }, or nothing", { field: "what" });
+	}
 	// what is kept is kept under canonical names: a name written another way would match nothing
 	const which = what?.name === undefined ? (what ?? {}) : { ...what, name: givenName(what.name) };
 	try {

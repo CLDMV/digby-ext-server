@@ -231,7 +231,7 @@ The server makes its engine when it starts. Without a resolver every question th
 | Command | Answers | Who may run it |
 |---|---|---|
 | `server.stats` | the state of the engine, and `policy: { source, error }` | signed-in people |
-| `server.cache.flush` | `{ removed, displaced }`; takes `{ name, view, below }`, and empties everything without them. A name may be written with or without the last dot; one that isn't a domain name is `BAD_NAME` | administrators whose key may write. A read-only one is refused `read-only` |
+| `server.cache.flush` | `{ removed, displaced }`; takes `{ name, view, below }`, and empties everything without them. A name may be written with or without the last dot; one that isn't a domain name is `BAD_NAME`, and an argument that isn't such an object is `BAD_ARGUMENT` | administrators whose key may write. A read-only one is refused `read-only` |
 | `server.cache.dump` | one page of what is kept, `{ entries, next }`; takes `{ after, limit }` | administrators, read-only ones included. It shows what clients looked up |
 
 `server.names.kept({ name })` is a leaf without a command: true when the name is one of those that [never leave your network](#names-that-never-leave-your-network), whether or not a zone of yours covers it. A name that isn't a domain name is `BAD_NAME`. Every leaf is refused to other extensions.

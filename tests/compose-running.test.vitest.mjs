@@ -86,6 +86,7 @@ describe("flush and dump", () => {
 		const resolver = createResolver();
 		resolver.answer("www.example.net.", 1, { answers: [{ name: "www.example.net.", type: 1, class: 1, ttl: 300, data: { address: "10.0.10.9" } }] });
 		await ask(start({ wire: wire(), resolve: resolver.resolve }), { name: "www.example.net." });
+		for (const what of ["example.net", ["example.net"]]) await expect(flush(ADMIN, what)).rejects.toMatchObject({ code: "BAD_ARGUMENT", field: "what" });
 		await expect(flush(ADMIN, { name: 5 })).rejects.toMatchObject({ code: "BAD_NAME", field: "name" });
 		expect(await flush(ADMIN, { name: "WWW.Example.NET" })).toEqual({ removed: 1, displaced: 0 });
 	});
