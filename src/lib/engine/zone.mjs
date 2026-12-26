@@ -32,6 +32,31 @@ import { TYPE_A, TYPE_AAAA, TYPE_CNAME, TYPE_DS, TYPE_NS, lookup, nodesFor, rrse
 /** The deepest disabled zone of an index, by the `disabled` object that indexes made from one push share. */
 const disabledDepths = new WeakMap();
 
+/** Whether a client outside may see any disabled zone, by the same object. */
+const offOutside = new WeakMap();
+
+/**
+ * Whether any disabled zone is one this client may see. With none, `brief` (answer.mjs) changes nothing in an answer of the
+ * resolver for this client. For a client outside it is worked out once for each set of disabled zones, so that private zones
+ * that are off cost its queries nothing.
+ * @param {object} index
+ * @param {{ isLan: boolean }} client
+ * @returns {boolean}
+ */
+export function briefs(index, client) {
+	const { disabled } = index;
+	if (disabled.at.size === 0) return false;
+	// a client on the LAN may see every mark
+	if (client.isLan) return true;
+	let any = offOutside.get(disabled);
+	if (any === undefined) {
+		any = false;
+		for (const mark of disabled.at.values()) any ||= seen(mark, false);
+		offOutside.set(disabled, any);
+	}
+	return any;
+}
+
 /**
  * The most labels any zone of this index has, the disabled ones included. Worked out once for each set of disabled zones.
  * @param {object} index

@@ -28,7 +28,7 @@
  */
 
 import { clientKey, parseAddress } from "./address.mjs";
-import { answer, resume } from "./answer.mjs";
+import { answer, resume, whole } from "./answer.mjs";
 import { createBodies } from "./bodies.mjs";
 import { cacheKey, createCache } from "./cache.mjs";
 import { setWire } from "./codec.mjs";
@@ -148,6 +148,9 @@ function partOf(entry, stale, fetched) {
 	return part;
 }
 
+/** The whole seconds since an answer was stored, rounded up, so that a client never keeps a record past the end of the entry. */
+const ageOf = (stored, now) => Math.ceil((now - stored) / 1000);
+
 /**
  * A part as `resume` takes it, its records new objects with the TTLs of this moment: what is left, the age rounded up, so that a
  * client never keeps a record past the end of the entry. A stale part has 30 in every record and no AD.
@@ -156,7 +159,7 @@ function partOf(entry, stale, fetched) {
  * @returns {{ rcode: number, answers: object[], authorities: object[], authenticated: boolean, next: string|null }}
  */
 function aged(part, now) {
-	const age = Math.ceil((now - part.stored) / 1000);
+	const age = ageOf(part.stored, now);
 	const copy = (records) => records.map((record) => ({ ...record, ttl: part.stale ? STALE_TTL : Math.max(0, record.ttl - age) }));
 	return { rcode: part.rcode, answers: copy(part.answers), authorities: copy(part.authorities), authenticated: part.authenticated && !part.stale, next: part.next };
 }
@@ -451,8 +454,9 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 	 * @param {object|null} stored - a body found in the store
 	 * @param {object|null} result - what `answer` made, when nothing was stored
 	 * @param {boolean} store - whether a body made here may be kept
+	 * @param {{ age: number }|null} [ttl] - for a stored body of the cache: by how much its TTLs are lowered
 	 */
-	function finish(q, g, client, key, question, stored, result, store) {
+	function finish(q, g, client, key, question, stored, result, store, ttl = null) {
 		const src = stored ?? result;
 		const verdict = limited(q, src.limit, client.internal === true);
 		if (verdict === "drop") {
@@ -483,7 +487,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 			flags.ad = body.ad === true && (q.dnssec || q.adQuery);
 			flags.cd = q.cdQuery && (source === "resolver" || source === "cache" || source === "stale");
 			const limit = reply.limit({ transport: q.channel.transport, client: q.edns === null ? null : q.edns.udpSize, own: current.edns.size });
-			bytes = reply.join({ query: q.data, header: q.header, body, tail, cookie: q.cookieOut, flags, limit }).bytes;
+			bytes = reply.join({ query: q.data, header: q.header, body, tail, cookie: q.cookieOut, flags, ttl, limit }).bytes;
 		}
 		deliver(q, bytes, tail, rcode, source, true);
 	}
@@ -617,18 +621,42 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 			address,
 			isolated: false
 		});
+		// the cache had a fresh answer and it is used: count that, and note a refresh that is due. Without RD nothing is ever asked
+		const used = (name, pending, stop) => {
+			if (q.header.rd === true && due(q, name)) again.push(asking(name, pending, stop));
+		};
+		// only once the reply has been handed over (`sent` is set before the send, so a send that fails counts too)
+		const refresh = () => {
+			if (!q.sent) return;
+			for (const args of again) {
+				try {
+					misses.refresh(args);
+				} catch {
+					stats.fault++;
+				}
+			}
+		};
 		while (result.pending !== null) {
 			const { pending } = result;
 			const name = cacheKey({ view: client.view, lan: client.isLan, route: pending.route?.id ?? null, dnssec: q.dnssec, unchecked: q.cdQuery, type: question.type, name: pending.question.name });
 			const stop = (target) => stops(index, target, { lan: client.isLan, route: pending.route, type: question.type, stats });
+			// the question's own name, on the first run: where the reply would be the cache's answer whole, its octets are sent as stored
+			if (result === first && !q.waited) {
+				const entry = cache.fresh(name, { zones: index, address, stop });
+				if (entry !== null && whole(g, client, first, entry.answer, stop)) {
+					used(name, pending, stop);
+					finish(q, g, client, key, question, cache.body(entry), null, false, { age: ageOf(entry.stored, clock.now()) });
+					refresh();
+					return undefined;
+				}
+			}
 			const part = partFor(parts, name, { zones: index, address, stop });
 			if (part !== null) {
 				part.used = true;
 				last = part;
 				stale ||= part.stale;
 				fetched ||= part.fetched;
-				// without RD nothing is ever asked, so such a question counts for nothing
-				if (q.header.rd === true && !part.fetched && !part.stale && due(q, name)) again.push(asking(name, pending, stop));
+				if (!part.fetched) used(name, pending, stop);
 				result = resume(g, client, result, aged(part, clock.now()), options);
 				continue;
 			}
@@ -670,16 +698,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 			if (result.source === "resolver") result.source = stale ? "stale" : fetched ? "resolver" : "cache";
 		}
 		finish(q, g, client, key, question, null, result, false);
-		// only once the reply has been handed over (`sent` is set before the send, so a send that fails counts too)
-		if (q.sent) {
-			for (const args of again) {
-				try {
-					misses.refresh(args);
-				} catch {
-					stats.fault++;
-				}
-			}
-		}
+		refresh();
 		return undefined;
 	}
 
@@ -734,8 +753,8 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 		// recursion and RD apart: a built-in zone answers a client that has recursion with RD off, and refuses one without
 		const recursion = client.recursion !== true ? 0 : rd ? 2 : 1;
 		const key = `${client.view}|${client.isLan ? 1 : 0}|${recursion}|${q.dnssec ? 1 : 0}|${first.type}|${question.name}`;
-		// the store is looked in on the first run only, so that a query is counted there once. It holds no answer of the resolver;
-		// once it does (S7c), a hit here has to count for early refresh and set it off as one in `leave` does (CLDMV/digby#112)
+		// the store is looked in on the first run only, so that a query is counted there once. It holds no answer of the resolver:
+		// those are looked for in `leave`, where the cache says whether they still count
 		const stored = first.type === TYPE_ANY || q.waited ? null : g.bodies.get(key);
 		if (stored !== null) return finish(q, g, client, key, question, stored, null, false);
 		const result = answer(g, client, question, optionsOf(q));

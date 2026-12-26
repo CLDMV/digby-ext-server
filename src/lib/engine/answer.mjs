@@ -47,7 +47,7 @@ import {
 } from "./lookup.mjs";
 import { hasProof, reservedEntry } from "./reserved.mjs";
 import { TRANSPORTS } from "./transport.mjs";
-import { delegationRoute, findZone, heldFor, insideDisabled, parentName, parentZone, seen, stops, viewMayUse } from "./zone.mjs";
+import { briefs, delegationRoute, findZone, heldFor, insideDisabled, parentName, parentZone, seen, stops, viewMayUse } from "./zone.mjs";
 
 /** The most CNAMEs one answer follows. The 17th is SERVFAIL (RFC 1034 section 3.6.2: loops are "signalled as an error"). */
 const MAX_LINKS = 16;
@@ -523,14 +523,42 @@ function atHosted(ctx, result, step, found, name) {
  * @returns {string|null} the target, or null after SERVFAIL
  */
 function follow(result, target) {
-	if (result.chain.links >= MAX_LINKS || result.chain.seen.has(target)) {
+	if (!linked(result.chain, target)) {
 		fail(result, SERVFAIL, null);
 		return null;
 	}
-	result.chain.links++;
-	result.chain.seen.add(target);
 	return target;
 }
+
+/**
+ * Take one more link of a chain, to `target`: false, with nothing changed, for a 17th link or a name the chain has been at.
+ * @param {{ links: number, seen: Set<string> }} chain
+ * @param {string} target - folded
+ * @returns {boolean}
+ */
+function linked(chain, target) {
+	if (chain.links >= MAX_LINKS || chain.seen.has(target)) return false;
+	chain.links++;
+	chain.seen.add(target);
+	return true;
+}
+
+/**
+ * Where a record of the resolver leads the chain on from `name`: the folded target of a CNAME that `name` owns, else null.
+ * @param {object} record
+ * @param {string} name - folded
+ * @returns {string|null}
+ */
+const linkFrom = (record, name) => (record.type === TYPE_CNAME && fold(record.name) === name ? fold(record.data.target) : null);
+
+/**
+ * Whether `name`, the last of a chain, is one that this client may not be told doesn't exist (section 6.8).
+ * @param {object} index
+ * @param {{ isLan: boolean }} client
+ * @param {string} name - folded
+ * @returns {boolean}
+ */
+const oursBelow = (index, client, name) => seen(index.above.get(name), client.isLan);
 
 /**
  * Say that a result is a built-in zone's own answer, when the zone is one: the engine counts such replies.
@@ -614,7 +642,7 @@ function keepOf(ctx, result) {
  */
 export function settle(index, client, result) {
 	if (result.pending !== null || result.rcode !== NXDOMAIN || result.steps.length === 0) return result;
-	if (!seen(index.above.get(result.steps[result.steps.length - 1].name), client.isLan)) return result;
+	if (!oursBelow(index, client, result.steps[result.steps.length - 1].name)) return result;
 	result.rcode = NOERROR;
 	result.ad = false;
 	result.authorities = result.authorities.filter((record) => record.type === TYPE_SOA);
@@ -966,14 +994,9 @@ export function resume(generation, client, result, part, options) {
 	const targets = [];
 	let cutAt = null;
 	for (const record of part.answers) {
-		if (record.type !== TYPE_CNAME || fold(record.name) !== current) continue;
-		const target = fold(record.data.target);
-		if (out.chain.links >= MAX_LINKS || out.chain.seen.has(target)) {
-			fail(out, SERVFAIL, null);
-			return finishResume(ctx, out, "none");
-		}
-		out.chain.links++;
-		out.chain.seen.add(target);
+		const target = linkFrom(record, current);
+		if (target === null) continue;
+		if (follow(out, target) === null) return finishResume(ctx, out, "none");
 		links.push(record);
 		targets.push(target);
 		current = target;
@@ -1013,6 +1036,39 @@ export function resume(generation, client, result, part, options) {
 	}
 	walk(ctx, out, end);
 	return finishResume(ctx, out, HOSTED.has(out.steps[out.steps.length - 1].found) ? "zone" : "resolver");
+}
+
+/**
+ * Whether the answer the resolver gave for the question's own name may be sent as it is stored: whether `resume` would send
+ * it whole and unchanged. It changes and counts nothing itself. A "no" here only means that the answer is put together as
+ * ever, so every case of doubt is a "no".
+ * @param {{ zones: object }} generation - the one `first` was made with
+ * @param {object} client
+ * @param {object} first - what `answer` made, with `pending`
+ * @param {{ rcode: number, answers: object[], next: string|null }} said - the resolver's answer
+ * @param {(target: string) => boolean} stop - this query's `stops` for the pending route and type
+ * @returns {boolean}
+ */
+export function whole(generation, client, first, said, stop) {
+	const { pending, chain } = first;
+	// an alias of ours in front, or a DS question whose answer is not this one alone (6.9)
+	if (chain.links !== 0 || first.answers.length !== 0 || pending.proof || (pending.reply ?? null) !== null) return false;
+	const { type } = pending.question;
+	if (type === TYPE_DS && pending.route !== null) return false;
+	if (said.rcode !== NOERROR && said.rcode !== NXDOMAIN) return false;
+	if ((said.next ?? null) !== null) return false;
+	if (briefs(generation.zones, client)) return false;
+	let name = fold(pending.question.name);
+	if (type !== TYPE_CNAME && type !== TYPE_ANY) {
+		const walked = { links: 0, seen: new Set(chain.seen) };
+		for (const record of said.answers) {
+			const target = linkFrom(record, name);
+			if (target === null) continue;
+			if (!linked(walked, target) || stop(target)) return false;
+			name = target;
+		}
+	}
+	return !(said.rcode === NXDOMAIN && oursBelow(generation.zones, client, name));
 }
 
 /**
