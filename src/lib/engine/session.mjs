@@ -14,12 +14,15 @@
  */
 
 /**
- * @fileoverview DNS over one TCP stream (CLDMV/digby#13, section 7.7). `createSession` runs a Node `Duplex` against an engine
+ * @fileoverview DNS over one stream, plain TCP or TLS (CLDMV/digby#13, section 7.7; CLDMV/digby#115). `createSession` runs a Node `Duplex` against an engine
  * channel: the stream's octets go through one framer, the messages wait in a list, and each is started only while fewer than
  * `tcp.pipeline` are unanswered and the last `write()` did not return false. The stream is read only while that list is empty,
  * so a connection holds one chunk of input and at most `tcp.pipeline` queries in flight. Replies are written as they finish,
  * each in one write with its 2-octet length. No socket, no `node:` import: the stream, the wire surface, the timers and the
  * clock are given.
+ *
+ * The session is told its transport and hands it to `engine.open`, which checks the name; the session never looks at it, and never
+ * reads it off the port.
  *
  * Short messages: the first message under 12 octets (no DNS message is that short) goes to the engine, which counts it as malformed,
  * and then the stream is destroyed; queries still on the list go with it. What follows such a message can't be trusted, and a list of
@@ -47,9 +50,10 @@ const IDLE = 10_000;
  * @param {object|(() => object)} args.policy - the policy, or a function that gives the current one; `tcp.pipeline` and `tcp.idle` are read each time they are needed
  * @param {{ set: Function, clear: Function }} args.timers
  * @param {{ now: () => number }} [args.clock] - for the time a partial message has used; `performance.now()` by default
+ * @param {string} [args.transport] - what the engine counts and answers this connection as, a name `engine.open` knows; `"tcp"` by default, `"tls"` behind a TLS greeting
  * @returns {{ close: () => void, size: () => { unanswered: number, list: number, timers: number, stream: boolean } }}
  */
-export function createSession({ stream, from, to, listener, engine, wire, policy, timers, clock = null }) {
+export function createSession({ stream, from, to, listener, engine, wire, policy, timers, clock = null, transport = "tcp" }) {
 	const now = clock === null ? () => performance.now() : () => clock.now();
 	const framer = wire.framer.create();
 	const tcp = () => {
@@ -84,7 +88,7 @@ export function createSession({ stream, from, to, listener, engine, wire, policy
 	let since = null;
 	let idleTimer = null;
 
-	const receive = engine.open({ listener, transport: "tcp", send });
+	const receive = engine.open({ listener, transport, send });
 
 	/** One reply: framed, one write. True when accepted, also when `write()` says the stream is full. */
 	function send(bytes) {

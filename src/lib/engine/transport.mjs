@@ -15,7 +15,8 @@
 
 /**
  * @fileoverview What each transport can do (CLDMV/digby#115, slice E1). Every fact about a transport that the engine acts on is a
- * column here, and no other file of the engine asks for a transport by its name (`session.mjs` names the one it opens).
+ * column here, and no other file of the engine asks for a transport by its name (`session.mjs` hands on the one it is told, and names
+ * only the default).
  *
  * - `limited`: replies pass the rate limiter.
  * - `whole`: a reply may be up to 65,535 octets and is never cut to the client's UDP size.
