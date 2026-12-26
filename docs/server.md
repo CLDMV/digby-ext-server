@@ -287,7 +287,7 @@ await self.server.lookup({ name: "www.example.com", type: "A", client: "10.0.10.
 
 One of `client` and `view` is needed. The device played sends EDNS with the server's own size, so `size` counts the 11 octets of that record. A truncated answer is shown whole, with `truncated: true`.
 
-**It leaves no trace.** A lookup counts in no statistic and no rate limit, doesn't mark a kept answer as used or bring on an early refresh, and keeps nothing: a server it asks for itself gets a call that no device's question joins and whose answer is not stored. It does use what is already kept, and waits for a call that a device's question has under way. Where an expired answer is kept, a device may be given it at once, or before a slow server answers, while a lookup asks and can show the newer one. At most 20 lookups ask servers at once; the next one is `BUSY`.
+**It leaves no trace.** A lookup counts in no statistic and no rate limit, doesn't mark a kept answer as used or bring on an early refresh, and keeps nothing: a server it asks for itself gets a call that no device's question joins and whose answer is not stored. It does use what is already kept, and waits for a call that a device's question has under way. Where an expired answer is kept, a device may be given it at once, or before a slow server answers, while a lookup asks and can show the newer one. At most 20 lookups are with servers at once, those that wait for a device's call among them; the next one is `BUSY`.
 
 **Seeing what another view sees is intended,** private names included. Where an answer came from and how long it took are told to administrators only, since "from the cache" says that somebody looked the name up. The reply itself still shows as much to anybody signed in, for any view: a kept answer has lower TTLs, and with `recurse: false` an outside name is answered only when it is kept.
 
@@ -296,7 +296,7 @@ One of `client` and `view` is needed. The device played sends EDNS with the serv
 | `BAD_REQUEST` | neither `client` nor `view`, an address that isn't one, or a field it doesn't take |
 | `BAD_NAME`, `BAD_TYPE`, `UNKNOWN_VIEW` | that field is wrong |
 | `NOT_READY` | the server isn't running, or has no views and zones yet |
-| `BUSY` | 20 lookups are already asking servers |
+| `BUSY` | 20 lookups are already asking servers or waiting for a device's call |
 | `READ_ONLY` | the installation may send nothing. An expired answer is not given; an administrator is told that there is one. Where a device asked for the same name moments before and nothing could be sent, the failure is still kept, and a lookup answers `SERVFAIL` as that device was answered |
 
 Don't call it from inside an action that holds the write gate: rummage sends nothing from there.

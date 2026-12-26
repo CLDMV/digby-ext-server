@@ -39,9 +39,16 @@ const FLAGS = ["qr", "aa", "tc", "rd", "ra", "ad", "cd"];
 const WORLDS = 300;
 const QUESTIONS = 20;
 
-/** The random world of one seed. */
-function worldOf(seed) {
-	const random = seeded(seed);
+/** The random world of one seed. `drawn` hears each two numbers drawn one after the other. */
+function worldOf(seed, drawn) {
+	const next = seeded(seed);
+	let last = null;
+	const random = () => {
+		const value = next();
+		if (last !== null) drawn(`${last} ${value}`);
+		last = value;
+		return value;
+	};
 	const pick = (list) => list[Math.floor(random() * list.length)];
 	const yes = (chance) => random() < chance;
 	let strict = 0;
@@ -132,9 +139,13 @@ const ofLookup = (reply) => ({
  * @param {boolean} [args.first] - stop at the first difference
  */
 async function compare({ create = null, first = false } = {}) {
-	const result = { questions: 0, waited: 0, changed: 0, wrong: [], traced: [], cases: new Set() };
+	const result = { questions: 0, waited: 0, changed: 0, wrong: [], traced: [], cases: new Set(), draws: 0, pairs: new Set() };
+	const drawn = (pair) => {
+		result.draws++;
+		result.pairs.add(pair);
+	};
 	for (let k = 0; k < WORLDS && !(first && result.wrong.length > 0); k++) {
-		const world = worldOf(k + 1);
+		const world = worldOf(k + 1, drawn);
 		const { pick, yes, state, answers } = world;
 		const index = world.zones();
 		const views = world.views();
@@ -245,7 +256,9 @@ async function withFault(name, run) {
 describe("lookup says what a packet is told", () => {
 	it(`in ${WORLDS} worlds of ${QUESTIONS} questions`, { timeout: 600_000 }, async () => {
 		const result = await compare();
-		console.log("S10 same", JSON.stringify({ questions: result.questions, different: result.cases.size, waited: result.waited, changed: result.changed, wrong: result.wrong.length, traced: result.traced.length }));
+		console.log("S10 same", JSON.stringify({ questions: result.questions, different: result.cases.size, waited: result.waited, changed: result.changed, draws: result.draws, wrong: result.wrong.length, traced: result.traced.length }));
+		// the generator never came round again, in one world or from one world into another
+		expect(result.pairs.size).toBe(result.draws);
 		expect(result.wrong.slice(0, 3)).toEqual([]);
 		expect(result.traced.slice(0, 3)).toEqual([]);
 		expect(result.cases.size).toBeGreaterThanOrEqual(1500);

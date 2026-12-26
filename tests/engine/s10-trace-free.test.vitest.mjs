@@ -64,7 +64,7 @@ describe("lookup leaves nothing behind", () => {
 		const before = kept(api);
 		const made = api.calls.length;
 		const names = [OWN, "out.example.com.", APP, "old.example.net.", "fail.example.net.", "unknown.example.net.", "odd1.example.net.", "odd2.example.net.", "nothere.example.com.", "h.example.com."];
-		for (let i = 0; i < 100; i++) await looked(api, { name: names[i % names.length], client: i % 2 === 0 ? "10.0.10.50" : "10.0.11.50" });
+		for (let i = 0; i < 100; i++) await looked(api, { name: names[i % names.length], client: Math.floor(i / names.length) % 2 === 0 ? "10.0.10.50" : "10.0.11.50" });
 		expect(kept(api)).toEqual(before);
 		expect(api.calls.slice(made).every((call) => call.options.isolated === true)).toBe(true);
 		expect(api.calls.length).toBeGreaterThan(made);
