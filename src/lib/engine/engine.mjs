@@ -1181,7 +1181,8 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 		/**
 		 * The checks of these domains were switched off or on (CLDMV/digby#16): what was kept from before goes. That is everything
 		 * at or below each name, and every answer for which its check was left out, wherever it is kept. `null`: nobody can say
-		 * which domains, so every answer for which a check was left out.
+		 * which domains, so every answer for which a check was left out. The failures go too: an alias elsewhere may have failed at
+		 * one of these domains.
 		 * @param {string[] | null} names
 		 */
 		forget(names) {
