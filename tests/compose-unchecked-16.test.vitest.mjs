@@ -87,12 +87,12 @@ describe("a domain's check switched off and on again, through the server", () =>
 		await t.actions.idle();
 		await t.scheduler.run(JOB);
 		await t.scheduler.run(JOB);
+		// the resolver fetches the root's keys by itself after its start
+		await vi.waitFor(async () => expect((await ask("www.example.com.")).rcode).toBe(0), { timeout: 30_000, interval: 1000 });
 		// a failure is kept far longer than the row waits, so only the server being told ends it
 		await t.as(ADMIN).invoke("records.apply", { recordType: "server-policy", op: "create", id: UUID.TB().toString(), fields: { cache: { failure: 300 } } });
 		await t.actions.idle();
 		await t.scheduler.run("digby-ext-server.policy.changed");
-		// the resolver fetches the root's keys by itself after its start
-		await vi.waitFor(async () => expect((await ask("www.example.com.")).rcode).toBe(0), { timeout: 30_000, interval: 1000 });
 	}, 300_000);
 	afterAll(() => t?.close());
 
