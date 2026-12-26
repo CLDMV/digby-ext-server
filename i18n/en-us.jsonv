@@ -29,7 +29,7 @@
 					self: "The certificate for encrypted DNS is self-signed. Phones refuse it.",
 					early: "The certificate for encrypted DNS is only valid from {from}. Devices that use {name} have no DNS until then.",
 					expired: "The certificate for encrypted DNS ran out on {until}. Devices that use {name} have no DNS now.",
-					name: "The certificate is for {names}, not for {name}. Devices that use {name} refuse it.",
+					name: "The certificate for encrypted DNS isn't for {name}. Devices that use {name} refuse it.",
 					address: "Digby has no address record for {name}, so devices can't find it.",
 					refused: "The renewed certificate wasn't accepted: {why}. The old one is valid until {until}.",
 					soon: "The certificate for encrypted DNS runs out on {until}. It is usually renewed before now.",

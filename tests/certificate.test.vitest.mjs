@@ -263,6 +263,18 @@ describe("E2 certificate", () => {
 		}).toEqual({ page: states, steps: [...WEIGHTED].sort(), message: [...WEIGHTED].sort(), empty: [], placeholdersInMessages: [], without: [] });
 	});
 
+	it("E2 texts: a certificate without names is told in a whole sentence", async () => {
+		const { server } = await loadJsonv(new URL("../i18n/en-us.jsonv", import.meta.url));
+		const { state, values } = await judge(good({ certificate: cert({ names: [], covers: false }) }));
+		const page = server.finding.certificate.page[state].replace(/\{([^}]*)\}/g, (_, key) => String(values[key]));
+		expect({ state, names: values.names, more: values.more, page }).toEqual({
+			state: "name",
+			names: [],
+			more: 0,
+			page: `The certificate for encrypted DNS isn't for ${NAME}. Devices that use ${NAME} refuse it.`
+		});
+	});
+
 	it("E2 health: each weighted result keeps to health's limits", async () => {
 		const inputs = [...Object.values(SMALLEST).map(([input]) => input), LARGE];
 		const over = [];
