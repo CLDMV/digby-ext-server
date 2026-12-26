@@ -129,6 +129,8 @@ const flagsIn = (bytes) => FLAGS.filter(([, at, bit]) => (bytes[at] & bit) !== 0
 
 /** A refusal of `lookup`: the leaf makes the answer of it. */
 const lookupError = (code, message, more = {}) => Object.assign(new Error(message), { code, ...more });
+/** What a lookup is told when its call failed because nothing may be sent, or null for any other failure. */
+const unsent = (out) => (out?.code === "read-only" ? lookupError("READ_ONLY", out.message ?? "nothing may be sent", { cached: out.cached ?? null }) : null);
 const notReady = () => lookupError("NOT_READY", "the server isn't running, or has no views and zones yet", { field: "server" });
 
 /**
@@ -679,15 +681,6 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 	}
 
 	/**
-	 * The two ends of a lookup's call that are refusals, not answers: a packet's query never gets them.
-	 * @param {object} out - of `misses.fetch`
-	 */
-	function refuseLookup(out) {
-		if (out?.status === "busy") throw lookupError("BUSY", "too many lookups are asking servers already");
-		if (out?.code === "read-only") throw lookupError("READ_ONLY", out.message ?? "nothing may be sent", { cached: out.cached });
-	}
-
-	/**
 	 * Wait for a call, put what it brought into the query, and run the query again from the top. Nothing else happens here.
 	 * @param {object} q
 	 * @param {string} key
@@ -701,9 +694,10 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 				if (q.look !== null) throw notReady();
 				return undefined;
 			}
-			if (q.look !== null) refuseLookup(out);
+			// about the lookups themselves: a device's call would have gone out, so nothing can be said of what it gets
+			if (q.look !== null && out?.status === "busy") throw lookupError("BUSY", "too many lookups are asking servers already");
 			if (out?.status === "ok" || out?.status === "stale") q.parts.set(key, partOf(out.entry, out.status === "stale", true));
-			else q.failure = { key, strict, zones: out?.zones ?? null, error: out?.error ?? null };
+			else q.failure = { key, strict, zones: out?.zones ?? null, error: out?.error ?? null, refusal: q.look === null ? null : unsent(out) };
 			return route(q, now());
 		});
 	}
@@ -794,10 +788,14 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 			const failure = q.failure;
 			const sameZones = failure !== null && failure.key === name && failure.strict === index.strict && (failure.zones === null || failure.zones === index);
 			if (failure !== null && (sameZones || clock.now() >= q.deadline)) {
-				if (pending.proof || pending.reply) {
+				// a lookup that may send nothing is told so. Not where a device gets an answer without the call, unless an expired one is
+				// kept: the device would be given that
+				const { refusal } = failure;
+				if ((pending.proof || pending.reply) && (refusal === null || refusal.cached === null)) {
 					result = resume(g, client, result, null, options);
 					continue;
 				}
+				if (refusal !== null) throw refusal;
 				result = bare(result, SERVFAIL, failure.error ? { code: failure.error.code, text: failure.error.text ?? "" } : null);
 				break;
 			}
@@ -927,7 +925,13 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 		const question = { name: fold(first.name), type: first.type, class: first.class };
 		// no key: nothing of a lookup is looked for in the store of bodies, or put there
 		const result = answer(g, client, question, optionsOf(q));
-		if (result.pending !== null) return leave(q, g, client, "", question, result);
+		if (result.pending !== null) {
+			// the one place that keeps a lookup inside our own zones. It is before the memory and before any server, so the refusal is
+			// the same whether the name was looked up lately or not. `answer` decides it, not the name: a CNAME, a delegation and a
+			// forward zone lead out of our zones too
+			if (!q.look.outside) throw lookupError("PERMISSION_DENIED", "only an administrator may look up what your own zones don't answer by themselves");
+			return leave(q, g, client, "", question, result);
+		}
 		return finish(q, g, client, "", question, null, result, false);
 	}
 
@@ -1058,10 +1062,11 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 	 * @param {boolean} [args.recurse] - the RD bit
 	 * @param {boolean} [args.dnssec] - the DO bit
 	 * @param {"udp"|"tcp"} [args.transport] - for what is truncated
+	 * @param {boolean} [args.outside] - false: only what our own zones answer by themselves, for who may not see what is in the memory
 	 * @returns {Promise<object>} the reply, its records as the codec decodes them
-	 * @throws {Error} with `code`: `BAD_REQUEST` (field `client`), `UNKNOWN_VIEW`, `BAD_TYPE`, `NOT_READY`, `BUSY`, `READ_ONLY`
+	 * @throws {Error} with `code`: `BAD_REQUEST` (field `client`), `UNKNOWN_VIEW`, `BAD_TYPE`, `NOT_READY`, `PERMISSION_DENIED`, `BUSY`, `READ_ONLY`
 	 */
-	async function lookup({ name, type, client, listener = null, view, recurse = true, dnssec = false, transport = "udp" } = {}) {
+	async function lookup({ name, type, client, listener = null, view, recurse = true, dnssec = false, transport = "udp", outside = true } = {}) {
 		if (closed) throw notReady();
 		if (client === undefined && view === undefined) throw lookupError("BAD_REQUEST", "lookup needs a client or a view", { field: "client" });
 		const addr = client === undefined ? null : parseAddress(client);
@@ -1087,7 +1092,7 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 		q.addr = addr;
 		q.header = headerOf(data);
 		read(q, wire.decode(data));
-		q.look = { view, client };
+		q.look = { view, client, outside };
 		q.stats = spare;
 		q.reply = spareReply;
 		await route(q, now());

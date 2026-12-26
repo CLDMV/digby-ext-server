@@ -140,13 +140,21 @@ describe("lookup leaves nothing behind", () => {
 			const reply = await looked(api);
 			expect([reply.rcode, reply.answers, reply.authorities, reply.source]).toEqual([2, [], [], "none"]);
 			expect(kept(api)).toEqual(before);
-			// and with an expired copy of it in the memory; a record that can't be written out can't be dumped either
-			if (give === broken) continue;
+			// and with an expired copy of it in the memory
 			await api.answer({ name: APP });
 			api.clock.advance(2000);
 			const full = kept(api);
 			expect((await looked(api)).rcode).toBe(2);
 			expect(kept(api)).toEqual(full);
 		}
+	});
+
+	it("dumps the whole page where one record can't be written out", async () => {
+		const api = await world({ answers: (q) => (q.name === APP ? part({ answers: [recA(q.name, "not an address"), recA(q.name, "203.0.113.9")] }) : plain(q)) });
+		await api.answer({ name: APP });
+		await api.answer({ name: "after.example.net." });
+		const { entries, next } = api.engine.cache.dump();
+		expect(entries.map((entry) => entry.records)).toEqual([["; a record that can't be written out", "www.example.net. 300 IN A 203.0.113.9"], ["after.example.net. 300 IN A 203.0.113.7"]]);
+		expect(next).toBe(null);
 	});
 });

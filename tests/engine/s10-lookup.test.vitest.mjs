@@ -20,8 +20,8 @@
 
 import { describe, expect, it } from "vitest";
 import { down, edns, env, hosted, plain, short } from "../helpers/s7b-env.mjs";
-import { alias, heldIndex, host, indexOf, part, recA } from "../helpers/s3-zones.mjs";
-import { A, APP, line, looked, named, question, world } from "../helpers/s10-env.mjs";
+import { alias, cut, heldIndex, host, indexOf, part, recA, recSoa, routed } from "../helpers/s3-zones.mjs";
+import { A, APP, line, looked, named, question, told, world } from "../helpers/s10-env.mjs";
 
 const OWN = "h.example.com.";
 const ZONES = [hosted("example.com.", { [OWN]: host("10.0.10.20"), "out.example.com.": alias(APP) })];
@@ -60,7 +60,55 @@ describe("lookup: what it refuses", () => {
 	});
 });
 
+describe("lookup: kept inside our own zones (`outside: false`)", () => {
+	const DS = 43;
+	const OURS = [
+		hosted("example.com.", { [OWN]: host("10.0.10.20"), "out.example.com.": alias(APP), "sub.example.com.": cut("ns1.example.org.") }),
+		routed("corp.example.net."),
+		hosted("home.arpa.")
+	];
+
+	it("refuses whatever the memory or a server would have to answer, in the same words, and asks nobody", async () => {
+		const api = await world({ zones: OURS });
+		// kept: the first name below, and what the CNAME leads to
+		await api.answer({ name: APP });
+		const asked = [{}, { recurse: false }, { name: "other.example.net." }, { name: "other.example.net.", recurse: false }, { name: "out.example.com." }, { name: "h.sub.example.com." }, { name: "h.corp.example.net." }, { name: "home.arpa.", type: DS, dnssec: true }];
+		const said = [];
+		for (const over of asked) said.push(await looked(api, { ...over, outside: false }).then(() => `answered ${JSON.stringify(over)}`, (err) => `${err.code} ${err.message}`));
+		expect([...new Set(said)]).toEqual(["PERMISSION_DENIED only an administrator may look up what your own zones don't answer by themselves"]);
+		expect(api.calls).toHaveLength(1);
+	});
+
+	it("answers what the zones answer, for every view", async () => {
+		const api = await world({ zones: OURS });
+		const said = async (over) => line(await looked(api, { ...over, outside: false }));
+		expect(await said({ name: OWN })).toBe("0 [] 10.0.10.20");
+		expect(await said({ name: OWN, view: "guest" })).toBe("0 [] 10.0.10.20");
+		expect(await said({ name: "nothere.example.com." })).toBe("3 []");
+		// the chain ends at the zone's edge without RD, and a view without recursion is refused every outside name, kept or not
+		expect(await said({ name: "out.example.com.", recurse: false })).toBe("0 [] www.example.net.");
+		expect(await said({ view: "guest" })).toBe("5 []");
+		expect(api.calls).toHaveLength(0);
+	});
+});
+
 describe("lookup: beside a client's question", () => {
+	it("shows the zone's own answer where only the proof from outside can't be asked for, as a client gets it", async () => {
+		const DS = { name: "home.arpa.", type: 43 };
+		const api = await world({ zones: [hosted("home.arpa.")], answers: () => part({ authorities: [recSoa("arpa.", 1)] }) });
+		const reply = await looked(api, { ...DS, dnssec: true }, readOnly);
+		api.ask({ ...DS, edns: edns({ dnssecOk: true }) });
+		await api.pump(readOnly);
+		expect(api.calls.map((call) => call.options.isolated)).toEqual([true, false]);
+		expect(told(reply)).toEqual(api.last());
+		expect([reply.rcode, reply.source, reply.zone]).toEqual([0, "zone", "home.arpa."]);
+		// with an expired proof in the memory a client is given that one, which a lookup doesn't show: it is refused
+		api.engine.cache.flush({});
+		await api.answer({ ...DS, edns: edns({ dnssecOk: true }) });
+		api.clock.advance(60_000);
+		await expect(looked(api, { ...DS, dnssec: true }, readOnly)).rejects.toMatchObject({ code: "READ_ONLY", cached: { expired: expect.any(Number) } });
+	});
+
 	it("is told READ_ONLY with the resolver's words, while the client's own question is answered and kept", async () => {
 		const api = await world();
 		const out = api.engine.lookup(question());

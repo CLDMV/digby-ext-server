@@ -62,6 +62,9 @@ const POPULAR = 3;
 const WORTH = 10_000;
 const LAST = 5_000;
 
+/** What `dump` shows for a record that can't be written out: a comment, as in a zone file. */
+const UNWRITTEN = "; a record that can't be written out";
+
 const TYPE_CNAME = 5;
 const TYPE_SOA = 6;
 const TYPE_ANY = 255;
@@ -308,6 +311,15 @@ export function createCache({ clock, policy, reply, format, stats }) {
 	let total = 0;
 	let seq = 0;
 	let closed = false;
+
+	/** A record as a line of text. One that can't be written out must not take the page, and every page after it, with it. */
+	function lineOf(record) {
+		try {
+			return format(record);
+		} catch {
+			return UNWRITTEN;
+		}
+	}
 
 	function remove(entry) {
 		entries.delete(entry.key);
@@ -760,7 +772,7 @@ export function createCache({ clock, policy, reply, format, stats }) {
 					remaining: Math.max(0, Math.ceil((entry.expires - now) / 1000)),
 					stale: now >= entry.expires,
 					next: answer === null ? null : (answer.next ?? null),
-					records: answer === null ? [] : [...answer.answers, ...answer.authorities].map((record) => format(record))
+					records: answer === null ? [] : [...answer.answers, ...answer.authorities].map(lineOf)
 				});
 				last = entry.seq;
 			}

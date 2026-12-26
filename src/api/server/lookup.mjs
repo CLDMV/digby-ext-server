@@ -17,8 +17,9 @@
  * @fileoverview Slothlet leaf, `ext.<app>.server.lookup`, the command `server.lookup` (CLDMV/digby#13, section 12.3): what a device,
  * or a view, would be answered for a name now, and why. It runs the way a packet does and leaves no trace.
  *
- * Signed-in people may run it. Where the answer came from and how long it took are for administrators: "from the cache" says that
- * somebody looked the name up.
+ * Signed-in people may run it for what our own zones answer by themselves. Everything else is for administrators, a read-only one
+ * included: the TTLs of a kept answer, and with `recurse: false` that there is one, say that somebody looked the name up. The engine
+ * decides it (`outside`), before it looks at the memory. Where an answer came from and how long it took are for administrators too.
  */
 
 import { self } from "@cldmv/rummage/runtime";
@@ -66,10 +67,10 @@ function about(cached) {
 	return ` An answer that expired ${count} ${unit}${count === 1 ? "" : "s"} ago is in the cache.`;
 }
 
-/** An error of the engine as the caller gets it. What is kept is named to an administrator only. */
-function refused(err, admin) {
-	if (err?.code === "READ_ONLY") return self.host.errors.answer("READ_ONLY", `${err.message}${admin ? about(err.cached) : ""}`);
-	if (err?.code === "BUSY") return self.host.errors.answer("BUSY", err.message);
+/** An error of the engine as the caller gets it. Only an administrator's lookup gets as far as `READ_ONLY`, which names what is kept. */
+function refused(err) {
+	if (err?.code === "READ_ONLY") return self.host.errors.answer("READ_ONLY", `${err.message}${about(err.cached)}`);
+	if (err?.code === "BUSY" || err?.code === "PERMISSION_DENIED") return self.host.errors.answer(err.code, err.message);
 	return refusal(err);
 }
 
@@ -91,7 +92,7 @@ function shown(reply) {
 /**
  * @param {object} args `{ name, type, client?, listener?, view?, recurse?, dnssec?, transport? }`; `client` or `view` is needed
  * @returns {Promise<object>} section 12.3
- * @throws an answer `BAD_REQUEST`, `BAD_NAME`, `BAD_TYPE`, `UNKNOWN_VIEW`, `NOT_READY`, `BUSY` or `READ_ONLY`
+ * @throws an answer `BAD_REQUEST`, `BAD_NAME`, `BAD_TYPE`, `UNKNOWN_VIEW`, `NOT_READY`, `PERMISSION_DENIED`, `BUSY` or `READ_ONLY`
  */
 export async function lookup(args) {
 	const asked = given(args);
@@ -100,9 +101,9 @@ export async function lookup(args) {
 	const begun = performance.now();
 	let reply;
 	try {
-		reply = await engine.lookup(asked);
+		reply = await engine.lookup({ ...asked, outside: admin });
 	} catch (err) {
-		throw refused(err, admin);
+		throw refused(err);
 	}
 	const elapsed = Math.round((performance.now() - begun) * 10) / 10;
 	const { source, ...rest } = shown(reply);
