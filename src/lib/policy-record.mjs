@@ -24,6 +24,9 @@ import { createRecordReader } from "./record-reader.mjs";
 /** The top level of the policy. */
 const SECTIONS = Object.keys(defaults);
 
+/** The sections a row holds, without the row's other fields. */
+const sectionsOf = (row) => Object.fromEntries(SECTIONS.filter((section) => row?.[section] !== undefined).map((section) => [section, row[section]]));
+
 /**
  * The policy a row holds: its sections, checked, with no default filled in.
  * @param {object} row
@@ -31,8 +34,7 @@ const SECTIONS = Object.keys(defaults);
  * @throws {Error&{code:"BAD_POLICY",field:string}}
  */
 export function policyOf(row) {
-	const given = {};
-	for (const section of SECTIONS) if (row[section] !== undefined) given[section] = row[section];
+	const given = sectionsOf(row);
 	readPolicy(given);
 	return given;
 }
@@ -44,15 +46,13 @@ export function policyOf(row) {
  * @throws {Error&{code:"BAD_POLICY",field:string}}
  */
 export function checkWrite(current, fields) {
-	for (const name of Object.keys(fields)) {
-		if (name !== "key" && !SECTIONS.includes(name)) throw Object.assign(new Error(`${name} is not a policy key`), { code: "BAD_POLICY", field: name });
-	}
-	policyOf({ ...current, ...fields });
+	const { key: _, ...written } = fields;
+	readPolicy({ ...sectionsOf(current), ...written });
 }
 
 /**
  * @param {object} options `query`, `apply`, `now` and `warn` as {@link createRecordReader} takes them
- * @returns {Readonly<{ mark: () => void, run: () => Promise<void>, state: () => { source: "default"|"record", error: object|null } }>}
+ * @returns {Readonly<{ mark: () => void, run: () => Promise<void>, state: () => { source: "default"|"record", error: object|null, current: boolean } }>}
  */
 export function createPolicyReader({ query, apply, now, warn }) {
 	/** Where the applied policy came from. */

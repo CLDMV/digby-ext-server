@@ -28,7 +28,8 @@ const RETRY = 5000;
  * @param {(value: any) => (void|Promise<void>)} options.apply
  * @param {() => number} [options.now] monotonic milliseconds
  * @param {(line: string) => void} options.warn called once for each different cause
- * @returns {Readonly<{ mark: () => void, run: () => Promise<void>, state: () => { error: null|{ code: string, field: string|null } } }>}
+ * @returns {Readonly<{ mark: () => void, run: () => Promise<void>, state: () => { error: null|{ code: string, field: string|null }, current: boolean } }>}
+ *   `current`: what is applied is what the record said at the last look, and no read is due or under way
  */
 export function createRecordReader({ query, read, apply, now = () => performance.now(), warn }) {
 	let due = true;
@@ -68,6 +69,6 @@ export function createRecordReader({ query, read, apply, now = () => performance
 			}
 			return reading;
 		},
-		state: () => ({ error: error === null ? null : { ...error } })
+		state: () => ({ error: error === null ? null : { ...error }, current: error === null && !due && reading === null })
 	});
 }

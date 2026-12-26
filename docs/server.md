@@ -239,13 +239,13 @@ The server makes its engine when it starts. Without a resolver every question th
 
 | Command | Answers | Who may run it |
 |---|---|---|
-| `server.stats` | the state of the engine, and `policy: { source, error }` | signed-in people |
-| `server.cache.flush` | `{ removed, displaced }`; takes `{ name, view, below }`, and empties everything without them. A name may be written with or without the last dot; one that isn't a domain name is `BAD_NAME`, and an argument that isn't such an object is `BAD_ARGUMENT` | administrators whose key may write. A read-only one is refused `read-only` |
+| `server.stats` | the state of the engine, and `policy: { source, error, current }` | signed-in people |
+| `server.cache.flush` | `{ removed, displaced }`; takes `{ name, view, below }`, and empties everything without them. A name may be written with or without the last dot; one that isn't a domain name is `BAD_NAME`, and an argument that isn't such an object, or has another key, is `BAD_ARGUMENT` | administrators whose key may write. A read-only one is refused `read-only` |
 | `server.cache.dump` | one page of what is kept, `{ entries, next }`; takes `{ after, limit }` | administrators, read-only ones included. It shows what clients looked up |
 
 `server.names.kept({ name })` is a leaf without a command: true when the name is one of those that [never leave your network](#names-that-never-leave-your-network), whether or not a zone of yours covers it. A name that isn't a domain name is `BAD_NAME`. Every leaf is refused to other extensions.
 
-In `status`, `ready` means that both snapshots have arrived. `failed` names the zones that answer SERVFAIL because they have no usable version, `held` those in the middle of a privacy change, and `older` those that still serve the version from before an edit that didn't take.
+In what `server.stats` answers, `ready` means that both snapshots have arrived. `failed` names the zones that answer SERVFAIL because they have no usable version, `held` those in the middle of a privacy change, and `older` those that still serve the version from before an edit that didn't take.
 
 ## The policy
 
@@ -253,9 +253,10 @@ The policy is one record, `server-policy`, written by administrators. No record 
 
 - **What is stored is what was written.** The defaults are never filled into the record.
 - **An update replaces a section whole.** Writing `{ rrl: { rate: 5 } }` over `{ rrl: { rate: 10, slip: 3 } }` leaves `slip` at its default. The other sections stay.
-- **A write is refused** with `BAD_POLICY` and the field, such as `rrl.rate`, when a value is out of range or a key isn't part of the policy, and also when a section already stored no longer passes. Replace that section to repair it.
+- **A write is refused** with `BAD_POLICY` and the field, such as `rrl.rate`, when a value is out of range or a key isn't part of the policy, and also when a section already stored no longer passes. Replace that section to repair it; `{}` takes a section back to its defaults.
 - **It takes effect** within a quarter of a second, from the next query. Deleting the record brings back the defaults.
-- **A stored record that no longer passes,** or one that can't be read, changes nothing: the policy in force stays, `status().policy.error` names the field, one warning is logged, and it is read again every 5 seconds.
+- **A stored record that no longer passes,** or one that can't be read, changes nothing: the policy in force stays, `status().policy.error` names the field, one warning is logged, and it is read again every 5 seconds. After a restart there is no policy in force to keep: **the defaults run until the record can be used**, which may be looser than what you chose, and `policy.source` is `default` beside the error.
+- **`policy.current`** is true when the engine runs what the record said at the last look. It is false until the first read has ended, while a change is being read, and as long as there is an error.
 
 ## Checking by hand
 

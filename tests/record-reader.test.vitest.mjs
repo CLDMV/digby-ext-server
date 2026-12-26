@@ -61,7 +61,7 @@ describe("createRecordReader", () => {
 		reader.mark();
 		await box.turns(20_000);
 		expect([box.queries, box.applied]).toEqual([2, [["a"], ["b"]]]);
-		expect(reader.state()).toEqual({ error: null });
+		expect(reader.state()).toEqual({ error: null, current: true });
 	});
 
 	it("tries again 5 s after a failure and warns once for it", async () => {
@@ -69,7 +69,7 @@ describe("createRecordReader", () => {
 		box.failure = failure("NO_STORE", "record");
 		await box.turns(20_000);
 		expect([box.queries, box.warnings.length, box.applied]).toEqual([4, 1, []]);
-		expect(reader.state()).toEqual({ error: { code: "NO_STORE", field: "record" } });
+		expect(reader.state()).toEqual({ error: { code: "NO_STORE", field: "record" }, current: false });
 	});
 
 	it("waits the whole 5 s, and a mark reads at once", async () => {
@@ -99,7 +99,7 @@ describe("createRecordReader", () => {
 		box.failure = null;
 		reader.mark();
 		await reader.run();
-		expect(reader.state()).toEqual({ error: null });
+		expect(reader.state()).toEqual({ error: null, current: true });
 		box.failure = failure("ONE", "y");
 		reader.mark();
 		await reader.run();
@@ -129,7 +129,25 @@ describe("createRecordReader", () => {
 			await reader.run();
 		}
 		expect(box.warnings.length).toBe(2);
-		expect(reader.state()).toEqual({ error: { code: "UNKNOWN", field: null } });
+		expect(reader.state()).toEqual({ error: { code: "UNKNOWN", field: null }, current: false });
+	});
+
+	it("is current only when the last read worked and none is due or under way", async () => {
+		const { reader, box } = await make({ rows: ["a"] });
+		const seen = [reader.state().current];
+		let open;
+		box.gate = new Promise((resolve) => (open = resolve));
+		const first = reader.run();
+		seen.push(reader.state().current);
+		open();
+		box.gate = null;
+		await first;
+		seen.push(reader.state().current);
+		reader.mark();
+		seen.push(reader.state().current);
+		await reader.run();
+		seen.push(reader.state().current);
+		expect(seen).toEqual([false, false, true, false, true]);
 	});
 
 	it("reads once at a time, and a mark during a read counts for the next turn", async () => {
