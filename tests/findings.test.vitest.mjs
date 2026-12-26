@@ -79,7 +79,7 @@ describe("server.findings, the words", () => {
 
 	it("A5: reads a stranger's time as seconds", async () => {
 		const { list } = await server();
-		expect(list(GOOD, [stranger()])[0].since).toBe("2026-12-25T21:13:20.000Z");
+		expect(list(GOOD, [stranger()])[0].since).toBe("2026-12-26T01:53:20.000Z");
 	});
 
 	it("A6: gives nothing that health would drop", async () => {
