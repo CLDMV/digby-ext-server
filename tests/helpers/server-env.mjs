@@ -42,6 +42,8 @@ export async function compose({ store = "sqlite" } = {}) {
 	const t = await composeTestHost({ ext: new URL("../..", import.meta.url), app: "digby", ...stored });
 	/** Two turns of the job: one that may be under way, and one that sees every mark. */
 	t.tick = async () => {
+		// a write's announcement is delivered after its commit
+		await t.actions?.idle?.();
 		await t.scheduler.run(JOB);
 		await t.scheduler.run(JOB);
 	};

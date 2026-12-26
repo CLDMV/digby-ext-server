@@ -20,6 +20,7 @@
  */
 
 import { self } from "@cldmv/rummage/runtime";
+import { givenName } from "../../../lib/name.mjs";
 import { refusal } from "../../../lib/refusal.mjs";
 import { ready } from "../../../lib/running.mjs";
 
@@ -27,8 +28,10 @@ export async function flush(what) {
 	await self.host.admin.require("server.cache.flush");
 	if (!(await self.host.edit.allowed())) throw self.host.errors.answer("read-only", "server.cache.flush: refused: the caller is read-only");
 	const engine = ready();
+	// what is kept is kept under canonical names: a name written another way would match nothing
+	const which = what?.name === undefined ? (what ?? {}) : { ...what, name: givenName(what.name) };
 	try {
-		return engine.cache.flush(what ?? {});
+		return engine.cache.flush(which);
 	} catch (err) {
 		throw refusal(err);
 	}

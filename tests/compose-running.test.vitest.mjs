@@ -18,7 +18,7 @@
  * what a disable and enable leaves.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { self } from "@cldmv/rummage/runtime";
 import { ADMIN, ask, compose, engineOf, PERSON, push, READER } from "./helpers/server-env.mjs";
 import { createResolver } from "./helpers/resolver.mjs";
@@ -72,10 +72,22 @@ describe("flush and dump", () => {
 		const held = resolver.hold("www.example.net.");
 		const engine = start({ wire: wire(), resolve: resolver.resolve });
 		const asked = ask(engine, { name: "www.example.net." });
+		await vi.waitFor(() => expect(resolver.calls).toHaveLength(1));
 		expect(await flush(ADMIN)).toEqual({ removed: 0, displaced: 1 });
 		held.release({ answers: [{ name: "www.example.net.", type: 1, class: 1, ttl: 300, data: { address: "10.0.10.9" } }] });
 		await asked;
 		expect((await dump(ADMIN)).entries).toEqual([]);
+	});
+
+	it("flush takes a name however it is written, and refuses one that is none", async () => {
+		await push(t);
+		const { start } = await import("../src/lib/running.mjs");
+		const { wire } = await import("../src/lib/engine/codec.mjs");
+		const resolver = createResolver();
+		resolver.answer("www.example.net.", 1, { answers: [{ name: "www.example.net.", type: 1, class: 1, ttl: 300, data: { address: "10.0.10.9" } }] });
+		await ask(start({ wire: wire(), resolve: resolver.resolve }), { name: "www.example.net." });
+		await expect(flush(ADMIN, { name: 5 })).rejects.toMatchObject({ code: "BAD_NAME", field: "name" });
+		expect(await flush(ADMIN, { name: "WWW.Example.NET" })).toEqual({ removed: 1, displaced: 0 });
 	});
 });
 

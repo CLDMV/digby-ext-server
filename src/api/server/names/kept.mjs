@@ -19,9 +19,7 @@
  */
 
 import { builtinZone } from "../../../lib/engine/builtin.mjs";
-import { wire } from "../../../lib/engine/codec.mjs";
-import { fold } from "../../../lib/engine/names.mjs";
-import { refusal } from "../../../lib/refusal.mjs";
+import { givenName } from "../../../lib/name.mjs";
 
 /**
  * @param {{ name: string }} args a name in presentation form, with or without the last dot
@@ -29,12 +27,5 @@ import { refusal } from "../../../lib/refusal.mjs";
  * @throws an answer `BAD_NAME`
  */
 export function kept(args) {
-	const { domain } = wire();
-	let name;
-	try {
-		name = domain.canonical(args?.name, ".");
-	} catch (err) {
-		throw refusal(Object.assign(new Error(`name: ${err.message}`), { code: "BAD_NAME", field: "name" }));
-	}
-	return builtinZone(fold(name)) !== null;
+	return builtinZone(givenName(args?.name)) !== null;
 }
