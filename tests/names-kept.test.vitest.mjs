@@ -29,7 +29,7 @@ import { buildIndex } from "../src/lib/engine/intake.mjs";
 const load = () => import("../src/api/server/names/kept.mjs");
 
 const KEPT = ["home.arpa", "x.HOME.arpa.", "5.0.0.10.in-addr.arpa", "local", "test"];
-const NOT_KEPT = ["arpa", "example.com", "xhome.arpa", "7.113.0.203.in-addr.arpa", "."];
+const NOT_KEPT = ["arpa", "example.com", "xhome.arpa", "7.1.0.203.in-addr.arpa", "."];
 const listed = [...reserved.keys()].flatMap((name) => [name, `x.${name}`]);
 
 describe("names.kept", () => {

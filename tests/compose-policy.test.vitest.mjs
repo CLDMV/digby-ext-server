@@ -18,12 +18,17 @@
  * is stored, and when the engine has it.
  */
 
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ask, compose, engineOf, PERSON, push } from "./helpers/server-env.mjs";
 
+let networks = 0;
+/** An address in a network of its own, so that no measure starts with what an earlier one used of the rate limit. */
+const fresh = () => `10.0.${++networks}.50`;
+
 /** How many of ten queries from one address got their whole answer: a low rate cuts the run short. */
-async function whole(address) {
+async function whole() {
 	const engine = await engineOf();
+	const address = fresh();
 	let count = 0;
 	for (let i = 0; i < 10; i++) {
 		const reply = await ask(engine, { address });
@@ -32,16 +37,16 @@ async function whole(address) {
 	return count;
 }
 
-const size = async () => (await ask(await engineOf(), { address: "10.0.10.99" })).edns.udpSize;
+const size = async () => (await ask(await engineOf(), { address: fresh() })).edns.udpSize;
 
 describe("the policy record", () => {
 	let t;
 	beforeAll(async () => {
 		t = await compose();
 		await push(t);
-		await t.tick();
 	}, 300_000);
 	afterAll(() => t?.close());
+	beforeEach(() => t.tick());
 	afterEach(async () => {
 		for (const row of t.rows()) await t.remove(row.id);
 		await t.tick();
@@ -49,7 +54,7 @@ describe("the policy record", () => {
 
 	it("runs the defaults where there is none", async () => {
 		expect((await t.status()).policy).toEqual({ source: "default", error: null });
-		expect([await size(), await whole("10.0.10.50")]).toEqual([1232, 10]);
+		expect([await size(), await whole()]).toEqual([1232, 10]);
 	});
 
 	it("applies what is written, section by section, and stores only that", async () => {
@@ -59,7 +64,7 @@ describe("the policy record", () => {
 		await t.tick();
 		expect((await t.status()).policy).toEqual({ source: "record", error: null });
 		expect(await size()).toBe(1400);
-		expect(await whole("10.0.10.51")).toBeLessThan(10);
+		expect(await whole()).toBeLessThan(10);
 		expect(t.rows()[0].data).toEqual({ key: "default", edns: { size: 1400 }, rrl: { rate: 5 } });
 	});
 
@@ -104,7 +109,7 @@ describe("the policy record", () => {
 		await t.remove(t.rows()[0].id);
 		await t.tick();
 		expect((await t.status()).policy).toEqual({ source: "default", error: null });
-		expect([await size(), await whole("10.0.10.52")]).toEqual([1232, 10]);
+		expect([await size(), await whole()]).toEqual([1232, 10]);
 	});
 });
 

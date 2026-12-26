@@ -31,8 +31,8 @@ beforeAll(async () => {
 }, 300_000);
 afterAll(() => t?.close());
 
-const flush = (who, what) => t.actions.act("server.cache.flush", [what], who);
-const dump = (who) => t.actions.act("server.cache.dump", [{}], who);
+const flush = (who, what) => t.as(who).invoke("server.cache.flush", what);
+const dump = (who) => t.as(who).invoke("server.cache.dump", {});
 
 describe("status", () => {
 	it("names each zone that is older, failed or held, and stays ready", async () => {
@@ -48,7 +48,7 @@ describe("status", () => {
 	});
 
 	it("is the command server.stats", async () => {
-		expect(await t.actions.act("server.stats", [], PERSON)).toMatchObject({ resolver: false });
+		expect(await t.as(PERSON).invoke("server.stats")).toMatchObject({ resolver: false });
 	});
 });
 
