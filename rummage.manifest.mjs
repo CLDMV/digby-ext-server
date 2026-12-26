@@ -54,6 +54,12 @@ export default {
 	// registrant whose leaf is project.drive.scope).
 	// The compiled zones (CLDMV/digby#13, section 4.1): zones pushes them, and asks for and ends the holds of a privacy change. One leaf
 	// each, because `callers` grants per leaf.
+	// The policy (slice S10): one record, `server-policy`. No record means the defaults.
+	records: {
+		"server-policy": { scope: "org", title: "server policy", unique: ["key"], mergeable: [] }
+	},
+	// The record's write announces itself content-free; the job reads it again.
+	subscribes: ["data:changed"],
 	callers: {
 		"snapshot.set": ["@cldmv/digby-ext-views"],
 		"snapshot.zones.set": ["@cldmv/digby-ext-zones"],

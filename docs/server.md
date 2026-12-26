@@ -13,10 +13,7 @@
 
 ## What it does
 
-The server half is where DNS answers are produced and where the views classifier is consulted (the query-time
-order is the server design's, G1 — nothing of it is built in slice 1). What slice 1 lands is the door the
-compiled views classifier arrives through: `server.snapshot.set`, granted to the views extension alone, and the
-internal pointer it fills.
+The server half is where DNS answers are produced and where the views classifier is consulted. It makes its engine at the start; views and zones push what it answers from (below), and its policy is the `server-policy` record ([The policy](#the-policy)). Nothing listens on the network yet.
 
 ## The classifier snapshot (CLDMV/digby#63)
 
@@ -211,7 +208,7 @@ These work without any of that, as long as Digby can fetch the public proof (see
 
 **What can leave your network.** Digby answers for your own zones itself and asks nobody. There are two exceptions. The name of a stub or forward zone that is **signed** is sent to its public parent when a device checks its signature, also when the zone is private, for example `corp.example.com.` Names inside the zone aren't sent. And if you delegate part of a zone to another name server whose own name is in no zone in Digby, that server's name is looked up in public DNS, unless it is one of the names above. To keep it inside, host the zone it belongs to. A signed zone of yours below one of the names above, or exactly at `test.`, `local.` or another one without a public proof, is not asked about in public either, unless a forward or stub zone of yours above it, other than `.`, sends the question there.
 
-**Checking by hand.** `dig DS` for a signed stub zone shows "no DS" unless you add `+dnssec`.
+**With `dig`.** `dig DS` for a signed stub zone shows "no DS" unless you add `+dnssec`.
 
 ## The sectional layout
 
@@ -225,11 +222,35 @@ that entered through the composed api — capture what a stored closure needs du
 
 ## Public API
 
-What `context.extensions.get("server")` returns. Document each method.
+The commands below. Zones and views push their snapshots through the leaves above.
 
 ## Commands
 
-`manifest.contributes.commands` — list each id + what it does.
+The server makes its engine when it starts. Without a resolver every question that has to leave your zones is SERVFAIL, as described above.
+
+| Command | Answers | Who may run it |
+|---|---|---|
+| `server.stats` | the state of the engine, and `policy: { source, error }` | signed-in people |
+| `server.cache.flush` | `{ removed, displaced }`; takes `{ name, view, below }`, and empties everything without them | administrators whose key may write. A read-only one is refused `read-only` |
+| `server.cache.dump` | one page of what is kept, `{ entries, next }`; takes `{ after, limit }` | administrators, read-only ones included. It shows what clients looked up |
+
+`server.names.kept({ name })` is a leaf without a command: true when the name is one of those that [never leave your network](#names-that-never-leave-your-network), whether or not a zone of yours covers it. A name that isn't a domain name is `BAD_NAME`. Every leaf is refused to other extensions.
+
+In `status`, `ready` means that both snapshots have arrived. `failed` names the zones that answer SERVFAIL because they have no usable version, `held` those in the middle of a privacy change, and `older` those that still serve the version from before an edit that didn't take.
+
+## The policy
+
+The policy is one record, `server-policy`, written by administrators. No record means the defaults. The sections and their ranges are in `src/lib/engine/policy.mjs`.
+
+- **What is stored is what was written.** The defaults are never filled into the record.
+- **An update replaces a section whole.** Writing `{ rrl: { rate: 5 } }` over `{ rrl: { rate: 10, slip: 3 } }` leaves `slip` at its default. The other sections stay.
+- **A write is refused** with `BAD_POLICY` and the field, such as `rrl.rate`, when a value is out of range or a key isn't part of the policy, and also when a section already stored no longer passes. Replace that section to repair it.
+- **It takes effect** within a quarter of a second, from the next query. Deleting the record brings back the defaults.
+- **A stored record that no longer passes,** or one that can't be read, changes nothing: the policy in force stays, `status().policy.error` names the field, one warning is logged, and it is read again every 5 seconds.
+
+## Checking by hand
+
+The commands to check a running server with are in [Commands](#commands).
 
 ## Contributes
 

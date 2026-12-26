@@ -29,10 +29,18 @@ import { self } from "@cldmv/rummage/runtime";
 import { setupSettings } from "@cldmv/rummage/storage";
 import { settings as _settingsSchema } from "../../../sql/settings.mjs";
 import { clear as clearHolds } from "../../lib/holds.mjs";
+import { createPolicyReader, holdPolicyReader } from "../../lib/policy-record.mjs";
+import { start, stop } from "../../lib/running.mjs";
 import { clearPointers } from "../../lib/state.mjs";
 // Uncomment when you have tables to query:
 // import { eq } from "@cldmv/rummage/storage";
 // import { someTable } from "../../../sql/schema.mjs";
+
+/** How often the record reader looks at its mark, in milliseconds. */
+const EVERY = 250;
+
+/** What this activation has to take down. */
+const offs = [];
 
 export function activate(context) {
 	// A fresh boot starts with no snapshot: drop every pointer the last instance left (CLDMV/digby#63 §12.1 —
@@ -71,11 +79,43 @@ export function activate(context) {
 	// Reading own custom tables:
 	// const rows = await context.storage.db.select().from(someTable).all();
 
-	// Register node-side commands here (the renderer reaches them via
-	// context.ext.invoke("server.<cmd>", …)). Track disposables on context.
-	// context.commands.register("server.hello", () => ({ ok: true }));
+	begin(context, wire);
+}
+
+/**
+ * Make the engine and give it the policy record (CLDMV/digby#13, slice S10). `self` is in-call-only and `activate` is a call, so every
+ * surface used later is captured here.
+ */
+function begin(context, wire) {
+	const engine = start({ wire });
+	const query = self.host.records.query;
+	const reader = createPolicyReader({
+		query: () => query("server-policy"),
+		apply: (policy) => engine.configure(policy),
+		warn: (line) => console.warn(line)
+	});
+	holdPolicyReader(reader);
+
+	// A listener only marks: a job made in it would belong to whoever's save set it off, for as long as it runs.
+	offs.push(
+		context.events.on("data:changed", (frame) => {
+			if (frame?.type === "server-policy") reader.mark();
+		})
+	);
+	// Both jobs are made here, so they are this package's own work.
+	const { once, every } = self.host.scheduler;
+	const jobs = [once(0, reader.run, { name: "digby-ext-server.policy.boot" }), every(EVERY, reader.run, { name: "digby-ext-server.policy.changed" })];
+	offs.push(...jobs.map((job) => () => job.cancel()));
+
+	context.commands.register("server.stats", self.server.status);
+	context.commands.register("server.cache.flush", self.server.cache.flush);
+	context.commands.register("server.cache.dump", self.server.cache.dump);
 }
 
 export function deactivate() {
-	// Tear down anything not auto-disposed.
+	// The listener and the jobs first, so that nothing uses what is stopped after them (the host scheduler doesn't cancel an
+	// extension's jobs at its deactivate).
+	while (offs.length) offs.shift()?.();
+	holdPolicyReader(null);
+	stop();
 }
