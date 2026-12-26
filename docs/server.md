@@ -9,7 +9,7 @@
 | **renderer half** | `src/view/server/` (composed; folder presence opts in) |
 | **required** | no |
 | **activation** | `onStartup` |
-| **soft deps** | — |
+| **soft deps** | `@cldmv/digby-ext-resolver` ([The resolver](#the-resolver)) |
 
 ## What it does
 
@@ -209,6 +209,15 @@ These work without any of that, as long as Digby can fetch the public proof (see
 **What can leave your network.** Digby answers for your own zones itself and asks nobody. There are two exceptions. The name of a stub or forward zone that is **signed** is sent to its public parent when a device checks its signature, also when the zone is private, for example `corp.example.com.` Names inside the zone aren't sent. And if you delegate part of a zone to another name server whose own name is in no zone in Digby, that server's name is looked up in public DNS, unless it is one of the names above. To keep it inside, host the zone it belongs to. A signed zone of yours below one of the names above, or exactly at `test.`, `local.` or another one without a public proof, is not asked about in public either, unless a forward or stub zone of yours above it, other than `.`, sends the question there.
 
 **With `dig`.** `dig DS` for a signed stub zone shows "no DS" unless you add `+dnssec`.
+
+## The resolver
+
+Names outside your zones are looked up by `@cldmv/digby-ext-resolver`. It is optional: the server doesn't require it, it may be switched off while the server runs, and an app names both extensions itself. `src/lib/upstream.mjs` is the one way there.
+
+- **Without it** (not installed, switched off, or not ready) your own zones are answered as ever. A question that has to leave them is SERVFAIL with extended error 14, or gets an expired answer that is still kept. A private zone looks the same from outside as with the resolver running.
+- **The listeners** are handed to `upstream.listeners(list)`, the whole list after every bind. A resolver that isn't there, or that was started anew, is given them again with the first question that comes back `unready`, at most once a second. So the first question after a restart fails, and the resolver's status says it has no listeners until somebody asks.
+- **The clock.** The deadline of a question is on `performance.now()`, so the engine's clock has to be that one. With another, every question ends at once with extended error 22.
+- **Stopping.** Close the engine first, which ends its calls to the resolver over their signal, then the upstream, which hands the resolver an empty list of listeners.
 
 ## The sectional layout
 

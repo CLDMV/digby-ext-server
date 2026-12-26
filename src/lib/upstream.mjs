@@ -1,0 +1,158 @@
+/**
+ *
+ *	@Project: @cldmv/digby-ext-server
+ *	@Filename: src/lib/upstream.mjs
+ *	@Date: 2026-12-25T19:59:15-08:00 (1798257555)
+ *	@Author: Nate Corcoran <CLDMV>
+ *	@Email: <Shinrai@users.noreply.github.com>
+ *	-----
+ *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
+ *	@Last modified time: 2026-12-25T19:59:15-08:00 (1798257555)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+/**
+ * @fileoverview The one way from the server to the resolver (CLDMV/digby#16): it asks, passes on the listeners, and shows Digby's
+ * own packets. The resolver is optional: it may be missing, switched off or not ready, and then a question is `unready` and no
+ * packet is ours. Everything comes in, so nothing here reads the host.
+ */
+
+/** The listeners are told again at most once in this time, in milliseconds. */
+const AGAIN = 1000;
+
+let held = null;
+
+/** What the server's `activate` holds, or null to let go of it. */
+export function hold(upstream) {
+	held = upstream;
+}
+
+/** What `activate` holds, or null. */
+export const peek = () => held;
+
+/**
+ * @param {object} options
+ * @param {() => object|undefined} options.reach the resolver's leaves, or undefined
+ * @param {(fn: () => any) => any} options.apart runs a function as the server's own work: a packet arrives in no call of ours
+ * @param {() => number} options.now milliseconds
+ */
+export function createUpstream({ reach, apart, now }) {
+	let surface = null;
+	let looked = false;
+	let kept = null;
+	let told = false;
+	let toldAt = -Infinity;
+	let stopped = false;
+	let missing;
+	const warned = new Set();
+
+	/** The resolver's leaves, or null. */
+	function find() {
+		if (surface !== null) return surface;
+		looked = true;
+		missing = undefined;
+		try {
+			const found = apart(reach);
+			if (typeof found?.resolve === "function") surface = found;
+		} catch (error) {
+			missing = error;
+		}
+		return surface;
+	}
+
+	function forget() {
+		surface = null;
+		looked = false;
+	}
+
+	/** Give the resolver a list, when it is there. It never rejects: a resolver that can't take it now is told again later. */
+	async function tell(list) {
+		const found = find();
+		if (found === null) return false;
+		told = true;
+		try {
+			await apart(() => found.listeners.set({ listeners: list }));
+		} catch {
+			forget();
+		}
+		return true;
+	}
+
+	/** After an `unready`: look again, and give a resolver that has started anew the listeners it lost. */
+	function again() {
+		forget();
+		if (stopped || kept === null) return;
+		const at = now();
+		if (at - toldAt < AGAIN) return;
+		if (find() === null) return;
+		toldAt = at;
+		tell(kept);
+	}
+
+	/** The rejection for a resolver that isn't there. A cause is logged once: it is no ordinary absence. */
+	function unready(cause) {
+		if (cause !== undefined) {
+			const said = `${cause.code ?? cause.name}: ${cause.message}`;
+			if (!warned.has(said)) {
+				warned.add(said);
+				console.warn(`[digby.server] the resolver can't be reached: ${said}`);
+			}
+		}
+		return Object.assign(new Error("the resolver isn't there", { cause }), { code: "unready" });
+	}
+
+	async function resolve(question, options) {
+		const found = stopped ? null : find();
+		if (found === null) {
+			const error = unready(stopped ? undefined : missing);
+			again();
+			throw error;
+		}
+		try {
+			return await apart(() => found.resolve(question, options));
+		} catch (error) {
+			const code = error?.code;
+			// the resolver's codes are in small letters; the host's and slothlet's are not
+			if (typeof code === "string" && /^[a-z]/.test(code)) {
+				if (code === "unready") again();
+				throw error;
+			}
+			forget();
+			if (code !== "PERMISSION_DENIED" && find() !== null) throw error;
+			again();
+			throw unready(error);
+		}
+	}
+
+	// Synchronous, and without a warning: every packet comes through here. A missing resolver is not looked up for each of them;
+	// the next question looks again.
+	function own(bytes, from) {
+		if (stopped || (surface === null && looked)) return false;
+		const found = find();
+		if (found === null) return false;
+		try {
+			const said = apart(() => found.listeners.own(bytes, from));
+			return said === true || said === "back" ? said : false;
+		} catch {
+			forget();
+			return false;
+		}
+	}
+
+	async function listeners(list) {
+		if (stopped) return;
+		kept = list.map((each) => ({ ...each }));
+		await tell(kept);
+	}
+
+	// The empty list, so that the resolver stops asking on its own for a server that is gone.
+	function stop() {
+		if (stopped) return;
+		stopped = true;
+		if (told) tell([]);
+	}
+
+	return Object.freeze({ resolve, own, listeners, stop });
+}

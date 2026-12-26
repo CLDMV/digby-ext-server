@@ -75,6 +75,7 @@
 	},
 	"devDependencies": {
 		"@cldmv/configs": "^1.8.1",
+		"@cldmv/digby-ext-resolver": "workspace:*",
 		"@cldmv/fix-headers": "^2.9.0",
 		"@cldmv/rummage": "workspace:*",
 		"@cldmv/rummage-ext-store": "workspace:*",

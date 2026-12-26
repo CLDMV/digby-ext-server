@@ -32,6 +32,7 @@ import { clear as clearHolds } from "../../lib/holds.mjs";
 import { createPolicyReader, holdPolicyReader, policyReader } from "../../lib/policy-record.mjs";
 import { running, start, stop } from "../../lib/running.mjs";
 import { clearPointers } from "../../lib/state.mjs";
+import { createUpstream, hold as holdUpstream, peek as upstreamOf } from "../../lib/upstream.mjs";
 // Uncomment when you have tables to query:
 // import { eq } from "@cldmv/rummage/storage";
 // import { someTable } from "../../../sql/schema.mjs";
@@ -87,7 +88,12 @@ export function activate(context) {
  * surface used later is captured here.
  */
 function begin(context, wire) {
-	start({ wire });
+	// The resolver is optional and may start later than the server, so nothing is asked of it here. Without a host (a test's
+	// stand-in) there is none.
+	const apart = self.host?.principal?.hold((fn) => fn());
+	const upstream = apart === undefined ? null : createUpstream({ reach: () => self.resolver, apart, now: () => performance.now() });
+	holdUpstream(upstream);
+	start({ wire, resolve: upstream?.resolve, own: upstream?.own });
 	const query = self.host.records.query;
 	const reader = createPolicyReader({
 		query: () => query("server-policy"),
@@ -120,5 +126,8 @@ export function deactivate() {
 	// extension's jobs at its deactivate).
 	while (offs.length) offs.shift()?.();
 	holdPolicyReader(null);
+	// The engine first: closing it ends its calls to the resolver over their signal. Then the way to the resolver.
 	stop();
+	upstreamOf()?.stop();
+	holdUpstream(null);
 }

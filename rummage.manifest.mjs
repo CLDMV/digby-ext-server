@@ -45,6 +45,8 @@ export default {
 	// The DNS wire codec lives in the wire extension (CLDMV/digby#42): the loader mounts and activates it
 	// BEFORE this one, and the root leaf's activate() reads self.wire (imported from @cldmv/rummage/runtime)
 	// and throws unless self.wire.decode is a function — a missing or unpublished wire surface fails the mount.
+	// The resolver (digby-ext-resolver) is not listed: it is optional. The server's own zones answer without it, and it may be
+	// switched off while the server runs, so src/lib/upstream.mjs reaches for it at each use. An app names both extensions.
 	requires: ["@cldmv/digby-ext-wire"],
 	// The compiled views classifier (CLDMV/digby#63): views pushes its snapshot at the end of its compile tick,
 	// and nobody else may. The leaf is not in `public`, and the entry is relative to this package's OWN mount —
