@@ -27,6 +27,7 @@
 import { builtinZone } from "./builtin.mjs";
 import { isHosted } from "./intake.mjs";
 import { fold, suffixes } from "./names.mjs";
+import { reservedEntry } from "./reserved.mjs";
 import { TYPE_A, TYPE_AAAA, TYPE_CNAME, TYPE_DS, TYPE_NS, lookup, nodesFor, rrsetOf } from "./lookup.mjs";
 
 /** The deepest disabled zone of an index, by the `disabled` object that indexes made from one push share. */
@@ -362,6 +363,11 @@ const none = () => ({ addresses: [] });
 function addressOf(index, client, host, from, stats) {
 	const name = fold(host);
 	const lan = client.isLan;
+	// The resolver asks whether a name is hidden from this client. A switched-off private zone hides too, so `findZone` can't
+	// answer. A listed name itself is not hidden: its public proof is asked for clients outside as well.
+	if (from !== null && typeof from === "object" && from.kind === "hidden") {
+		return !lan && reservedEntry(name) === undefined && hiddenAt(index, name) ? none() : null;
+	}
 	const zone = findZone(index, name, { lan });
 	if (zone === null) {
 		// Only in a zone hidden from this client, on or switched off: a server that only a private one named has no address and is
@@ -393,7 +399,8 @@ function addressOf(index, client, host, from, stats) {
  * @param {object} index
  * @param {{ view: string, isLan: boolean }} client
  * @param {string} host
- * @param {object|null} from - the route that gave the host name, `{ kind: "server", name }`, or null for public DNS
+ * @param {object|null} from - the route that gave the host name, `{ kind: "server", name }`, null for public DNS, or
+ *   `{ kind: "hidden" }` to ask only whether the name is hidden from the client: `{ addresses: [] }` if it is, else null
  * @param {object|null} [stats]
  * @returns {null|{ addresses: string[] }|{ route: object }}
  */

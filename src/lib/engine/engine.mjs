@@ -20,6 +20,9 @@
  * answers a function `receive(data, from, to)`; `send` is called once for each reply, before `receive` returns when the answer needs
  * no call to a server (section 3.2).
  *
+ * Digby's own packets can come back to it. `own(bytes, from)` says of each query, before anything is done with it, whether it is
+ * one of them: `true` drops it, and `"back"` (it came back over another server) is answered SERVFAIL, whatever it asks.
+ *
  * A question that has to leave the zones goes to the cache and to `miss.mjs` (slice S7b). After every wait it runs again from the top,
  * with the snapshots, the client and the walk through the zones of that moment. A waiting query keeps only answers from outside, and
  * each is checked with `cache.check` and the zones of now before every use. So a reply is the one a new question would get at that
@@ -209,6 +212,8 @@ function refuse(message, field) {
  * @param {() => { views: object|null, zones: object|null }} args.snapshots - the current pointers; either may be null
  * @param {Function|null} [args.resolve] - the resolver seam (section 3.3), or null while there is no resolver: then every question
  *   that has to leave the zones and isn't cached is SERVFAIL with extended error 14
+ * @param {((bytes: Uint8Array, from: { address: string, port: number }) => boolean|"back")|null} [args.own] - synchronous; asked once
+ *   for each query, with the query's octets and `from` as `receive` got them
  * @param {object} [args.policy] - policy values, as `readPolicy` takes them
  * @param {{ now: () => number, wall: () => number }} args.clock
  * @param {{ set: Function, clear: Function }} [args.timers] - those of the process when none are given
@@ -218,7 +223,7 @@ function refuse(message, field) {
  * @param {(stats: object) => object} [args.bodies] - makes the store of bodies for a generation, for tests that watch it
  * @returns {{ open: Function, configure: Function, status: Function, cache: { flush: Function, dump: Function }, close: Function }}
  */
-export function createEngine({ wire, snapshots, resolve = null, policy, clock, timers, random, log, misses: injected, bodies: makeBodies = (counters) => createBodies({ stats: counters }) } = {}) {
+export function createEngine({ wire, snapshots, resolve = null, own = null, policy, clock, timers, random, log, misses: injected, bodies: makeBodies = (counters) => createBodies({ stats: counters }) } = {}) {
 	if (wire === null || typeof wire !== "object") throw refuse("createEngine needs the wire surface", "wire");
 	if (typeof snapshots !== "function") throw refuse("createEngine needs a snapshots function", "snapshots");
 	if (typeof clock?.now !== "function" || typeof clock?.wall !== "function") throw refuse("createEngine needs a clock with now and wall", "clock");
@@ -721,6 +726,8 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 			return servfail(q, null, g.zones === null ? NOT_READY : null);
 		}
 		q.client = client;
+		// here and not in `handle`: the limit for errors has to know the client, and many devices share a router's address
+		if (q.back) return servfail(q, client, null);
 		if (g.zones === null) return servfail(q, client, NOT_READY);
 		if (edns !== null && edns.version > 0) return sendError(q, BADVERS, { client });
 		const last = message.additionals.length === 0 ? null : message.additionals[message.additionals.length - 1];
@@ -760,6 +767,25 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 		const result = answer(g, client, question, optionsOf(q));
 		if (result.pending !== null) return leave(q, g, client, key, question, result);
 		return finish(q, g, client, key, question, null, result, true);
+	}
+
+	/**
+	 * What `own` says of a query. A throw or any other answer is a fault and counts as `false`: `own` never stops the service.
+	 * @param {Uint8Array} data
+	 * @param {object} from
+	 * @returns {boolean|"back"}
+	 */
+	function askOwn(data, from) {
+		try {
+			const said = own(data, from);
+			if (said === true || said === false || said === "back") return said;
+			// a promise that rejects must not end the process
+			if (typeof said?.then === "function") said.then(undefined, () => {});
+		} catch {
+			// counted below
+		}
+		stats.fault++;
+		return false;
 	}
 
 	/**
@@ -821,6 +847,15 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 				q.cookieOut.set(cookies.make({ client: option.client, address: addr }), 8);
 			}
 		}
+		if (own !== null) {
+			const said = askOwn(data, from);
+			if (said === true) {
+				// not in `createStats`: the counter appears with the first one
+				stats.dropped.own = (stats.dropped.own ?? 0) + 1;
+				return undefined;
+			}
+			q.back = said === "back";
+		}
 		if (current.cookie.enabled) stats.cookie[q.verdict]++;
 		return route(q, now());
 	}
@@ -865,7 +900,7 @@ export function createEngine({ wire, snapshots, resolve = null, policy, clock, t
 		const channel = { listener, transport, facts: TRANSPORTS[transport], send };
 		return function receive(data, from, to) {
 			if (closed) return undefined;
-			const q = { channel, data, from, to, sent: false, addr: null, client: null, header: null, message: null, edns: null, dnssec: false, adQuery: false, cdQuery: false, keepalive: false, padding: false, verdict: "none", cookieOut: null, deadline: null, waited: false, parts: null, counted: null, failure: null, builtin: false };
+			const q = { channel, data, from, to, sent: false, addr: null, client: null, header: null, message: null, edns: null, dnssec: false, adQuery: false, cdQuery: false, keepalive: false, padding: false, verdict: "none", back: false, cookieOut: null, deadline: null, waited: false, parts: null, counted: null, failure: null, builtin: false };
 			try {
 				const out = handle(q);
 				if (out === undefined) return undefined;

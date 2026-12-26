@@ -111,7 +111,21 @@ After every wait the question is worked out again from the top: the client is cl
 
 **Memory.** At the default `pending.total` of 2,000 the outside answers held by waiting questions come to at most 125 MiB, and at the highest value the policy allows (20,000) to 1.25 GiB.
 
-**Without a resolver** (`status().resolver` is false) every question that has to leave the zones and isn't cached is SERVFAIL with extended error 14, Not Ready.
+**Without a resolver** (`status().resolver` is false) every question that has to leave the zones and isn't cached is SERVFAIL with extended error 14, Not Ready. A resolver that is there but not ready gives the same reply.
+
+**What the resolver is told** with each question, beside the route, the client's view and the DNSSEC flags:
+
+- `lan`: whether the client is on the LAN.
+- `deadline`: when the call ends, on the engine's clock.
+- `asker`: the client's address. For a call that others joined, the address of the one who started it.
+- `fresh`: true for an early refresh, which must not be answered from an older proof.
+- `route.above`, for a forward or stub zone: `"signed"` when no zone of ours lies above it, else `"none"`.
+
+**Failures that aren't kept.** When the resolver says it is busy or not ready, or that the question went round in a circle, the reply says nothing about the name: the next question asks again. An expired answer is still sent instead. Every other failure is remembered for `cache.failure` seconds.
+
+**Digby's own packets.** `own(bytes, from)` looks at every query first. `false`: an ordinary query. `true`: one of ours, dropped without a reply. `"back"`: one of ours that another server passed back, answered SERVFAIL, whatever it asks.
+
+**Private zones and clients outside.** A client outside the internal networks gets SERVFAIL for a name in a private zone when the zone is switched on, switched off or failed, and no outside server is asked. So switching a zone off shows nobody that it exists, and sends none of its names out.
 
 ## Popular names are asked again before they run out (CLDMV/digby#112)
 

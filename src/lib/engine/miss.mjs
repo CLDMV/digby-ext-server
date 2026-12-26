@@ -43,7 +43,10 @@ const REFRESH_CLIENT_LIMIT = 10;
 const ASKED_LIMIT = 64;
 
 /** The extended error (RFC 8914 section 4) for each rejection code of section 3.3. */
-const EXTENDED = Object.freeze({ timeout: 22, unreachable: 23, bogus: 6 });
+const EXTENDED = Object.freeze({ timeout: 22, unreachable: 23, bogus: 6, unready: 14 });
+
+/** Rejections of the resolver that say nothing about the name: the next question asks again. */
+const NOT_KEPT = Object.freeze(["busy", "unready", "loop"]);
 
 /**
  * The result of a miss that has a good answer.
@@ -223,7 +226,7 @@ function readRejection(err) {
 	const code = err !== null && typeof err === "object" && typeof err.code === "string" ? err.code : null;
 	const message = err !== null && typeof err === "object" && typeof err.message === "string" ? err.message : null;
 	const extended = code !== null && Object.hasOwn(EXTENDED, code) ? EXTENDED[code] : null;
-	return { code, error: extended === null ? null : { code: extended }, message };
+	return { code, error: extended === null ? null : { code: extended }, message, kept: !NOT_KEPT.includes(code) };
 }
 
 /**
@@ -402,6 +405,8 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 		const detail = { asked, zones: call.zones, address: call.address, stop: call.stop };
 		let entry = null;
 		let faulted = outcome.faulted === true;
+		// a failure the engine made itself has no `kept`, and is kept
+		const kept = outcome.why?.kept !== false;
 		if (call.refresh && !outcome.closing && cache.live(call.key)) {
 			// the old answer is still good, so nothing but a new one worth keeping may replace it, also when a query it doesn't hold for waits
 			entry = renew(call, outcome, detail, stores, placed);
@@ -423,12 +428,12 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 				}
 			}
 			// the list of what was asked can pass the size limit of an entry, so this can throw too
-			if (entry === null && stores && !outcome.closing) cache.fail(call.key, call.info, outcome.why.error, detail);
+			if (entry === null && stores && !outcome.closing && kept) cache.fail(call.key, call.info, outcome.why.error, detail);
 		} catch {
 			entry = null;
 			if (!call.isolated && !faulted) stats.fault++;
 			// the failure is still remembered, with an empty `asked` list ("asked too much") that can't pass the size limit again
-			if (stores && !outcome.closing && outcome.why !== undefined) {
+			if (stores && !outcome.closing && kept && outcome.why !== undefined) {
 				try {
 					cache.fail(call.key, call.info, outcome.why.error, { ...detail, asked: [] });
 				} catch {
@@ -556,7 +561,9 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 		};
 		// the call's own deadline is a failure, and ends the call (section 8.2)
 		const timeout = { why: { code: "timeout", error: { code: 22 }, message: null }, abort: true };
-		call.timer = timers.set(() => finish(call, timeout), current.pending.deadline);
+		const begun = clock.now();
+		const deadline = begun + current.pending.deadline;
+		call.timer = timers.set(() => finish(call, timeout), deadline - begun);
 		if (isolated) isolatedCalls.add(call);
 		else {
 			const before = calls.get(key);
@@ -581,6 +588,11 @@ export function createMiss({ stats, clock, timers, policy, cache, resolve, netwo
 					dnssec: { wanted: Boolean(dnssec?.wanted), unchecked: Boolean(dnssec?.unchecked) },
 					stop,
 					address: noted,
+					lan: info.lan,
+					deadline,
+					// of a joined call, the address of the one who started it
+					asker: client.address ?? null,
+					fresh: refresh,
 					isolated,
 					signal: controller.signal
 				})

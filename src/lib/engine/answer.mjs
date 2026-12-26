@@ -197,7 +197,7 @@ const isDirect = (result) => result.chain.links === 0;
  */
 function ask(ctx, result, name, route, proof) {
 	result.rcode = NOERROR;
-	result.pending = { question: { name, type: ctx.type, class: ctx.cls }, route, proof, reply: null };
+	result.pending = { question: { name, type: ctx.type, class: ctx.cls }, route: handedOut(ctx, route), proof, reply: null };
 	// Nothing is wrong with the answer so far, and nothing hosted is in it unless a record was added.
 	if (result.answers.length === 0) result.ad = true;
 }
@@ -309,6 +309,20 @@ function sideAbove(ctx, found) {
 		return below.kind === "cut" ? { route: delegationRoute(ctx.index, ctx.client, below.name, below.node) } : null;
 	}
 	return (kind === "forward" || kind === "stub") && viewMayUse(parent, ctx.client) ? { route: parent.route } : null;
+}
+
+/**
+ * A route as it is handed to the resolver (E1). A forward or stub route says what the resolver may check above its zone:
+ * `above: "signed"` when nothing of ours lies above it, and `"none"` otherwise. A delegation's parent is always a zone of ours, so
+ * it is handed over as it is. Prepared routes are shared and frozen, so this is a new object; `id` is unchanged.
+ * @param {object} ctx
+ * @param {object|null} route
+ * @returns {object|null}
+ */
+function handedOut(ctx, route) {
+	if (route === null || route.kind === "delegation") return route;
+	const side = sideAbove(ctx, { key: route.zone });
+	return Object.freeze({ ...route, above: side !== null && side.route === null ? "signed" : "none" });
 }
 
 /**
@@ -977,7 +991,7 @@ export function resume(generation, client, result, part, options) {
 		if (zone !== null && zone.key === name && zone.route !== null && pending.route !== null && pending.route.id === zone.route.id && showsSigned(part, zone.key)) {
 			const above = sideAbove(ctx, zone);
 			if (above !== null) {
-				out.pending = { question: { name, type: ctx.type, class: ctx.cls }, route: above.route, proof: false, reply: part };
+				out.pending = { question: { name, type: ctx.type, class: ctx.cls }, route: handedOut(ctx, above.route), proof: false, reply: part };
 				return out;
 			}
 		}
