@@ -56,7 +56,7 @@ function script(seed, drawn) {
  * @param {object} args
  * @param {boolean} args.marks - whether the names the plan marks are marked
  * @param {Function|null} [args.create] - another engine than the one under `src`
- * @returns {Promise<{ lines: { name: number, line: string }[], late: object[], cases: string[] }>}
+ * @returns {Promise<{ lines: { name: number, line: string }[], late: object[], cases: string[], asked: string }>}
  */
 async function play(plan, { marks, create = null }) {
 	/** When the answer with this name and serial was given to the engine. */
@@ -79,7 +79,7 @@ async function play(plan, { marks, create = null }) {
 		throw reject("unreachable");
 	};
 	api = await env({ answers: answer, policy: plan.policy, create });
-	const result = { lines: [], late: [], cases: [] };
+	const result = { lines: [], late: [], cases: [], asked: "" };
 	let read = 0;
 	/** Look at what was sent since the last look. */
 	const look = (step) => {
@@ -114,6 +114,8 @@ async function play(plan, { marks, create = null }) {
 		await api.pump(step.down ? failing : answer);
 		look(step);
 	}
+	// what was asked outside and what was counted
+	result.asked = JSON.stringify([api.calls.length, api.counters()]);
 	return result;
 }
 
@@ -133,6 +135,7 @@ async function run({ create = null, first = false } = {}) {
 		out.replies += plain.lines.length;
 		for (const each of marked.cases) out.cases.add(each);
 		for (const { line } of plain.lines) digest.update(line);
+		digest.update(plain.asked);
 		for (let name = 0; name < NAMES.length; name++) {
 			const [a, b] = [marked, plain].map((result) => JSON.stringify(result.lines.filter((each) => each.name === name)));
 			if (a === b) continue;

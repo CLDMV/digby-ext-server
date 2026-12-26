@@ -265,6 +265,8 @@ function lifetimeOf(answer, info, policy) {
 		ttl = Math.min(soa.ttl, soa.data.minimum, cache.negative.max, cache.ttl.max);
 		const cname = lowest(answer.answers.filter((record) => record.type === TYPE_CNAME));
 		if (cname !== null) ttl = Math.min(ttl, cname);
+		// a "no" lives by its SOA; one that may not be extended ends with the first of its records
+		if (!mayOutlive(answer)) ttl = Math.min(ttl, lowest([...answer.answers, ...answer.authorities]));
 	}
 	return Number.isFinite(ttl) ? ttl : null;
 }
@@ -578,7 +580,8 @@ export function createCache({ clock, policy, reply, format, stats }) {
 			const entry = find(key, touch, { zones, address, stop });
 			if (entry === null) return null;
 			if (clock.now() < entry.expires) return { state: entry.failure === null ? "fresh" : "failure", entry };
-			if (entry.failure !== null) return null;
+			// the clock has moved on since `find` looked: what ends with its TTL is not stale a moment later either
+			if (endsAtExpiry(entry)) return null;
 			if (touch && entry.body === null) {
 				makeBody(entry);
 				if (clock.now() >= end(entry)) {

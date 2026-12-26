@@ -13,7 +13,7 @@ import { createClock } from "../helpers/clock.mjs";
 import { wire } from "../helpers/codec.mjs";
 import { CLASS, TYPE, zeroStats } from "../helpers/reply-fixtures.mjs";
 import { down, env, follow, hosted, lan, once, settle, short } from "../helpers/s7b-env.mjs";
-import { alias, part, recA, recSoa } from "../helpers/s3-zones.mjs";
+import { alias, part, recA, recCname, recNsec, recSoa } from "../helpers/s3-zones.mjs";
 import { make, NAME } from "../helpers/x6-env.mjs";
 
 /** The answer with the mark, or as it is. */
@@ -90,6 +90,16 @@ describe("an answer that must not outlive its TTL", () => {
 			expect([plain.last().rcode, plain.last().authorities.length]).toEqual([rcode, 1]);
 		});
 	}
+
+	it("ends a marked no with the first of its records, not only with its SOA", async () => {
+		const none = (marked) => () => marking(marked, part({ rcode: 3, authorities: [recSoa("example.com.", 60), recNsec("example.com.", "z.example.com.", [1], 10)] }));
+		const [marked, plain] = [await asked(true, { answers: none(true) }), await asked(false, { answers: none(false) })];
+		for (const api of [marked, plain]) api.clock.advance(11_000);
+		await once(marked, { name: NAME }, lan(), down);
+		expect([marked.last().rcode, marked.calls.length]).toEqual([2, 2]);
+		await once(plain, { name: NAME }, lan(), down);
+		expect([plain.last().rcode, plain.calls.length]).toEqual([3, 1]);
+	});
 
 	it("is served from the cache within its TTL, each TTL its own less the age", async () => {
 		const api = await asked(true);
@@ -214,6 +224,21 @@ describe("the cache with a marked answer", () => {
 		expect(cache.size().entries).toBe(1);
 		expect(cache.lookup(KEY)).toBe(null);
 		expect(cache.size().entries).toBe(0);
+	});
+
+	it("is not stale when it runs out between the two looks at the clock; unmarked it is", () => {
+		const states = [true, false].map((marked) => {
+			const { clock, cache } = made();
+			const cut = marking(marked, { rcode: 0, answers: [recCname(NAME, "hop.example.com.", 60)], authorities: [], authenticated: false, next: "hop.example.com." });
+			cache.put(KEY, INFO, cut);
+			clock.advance(59_999);
+			const stop = () => {
+				clock.advance(2);
+				return true;
+			};
+			return cache.lookup(KEY, { stop, touch: false })?.state ?? null;
+		});
+		expect(states).toEqual([null, "stale"]);
 	});
 
 	it("shows nothing of the mark in a dump", () => {
