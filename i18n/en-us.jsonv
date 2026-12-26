@@ -27,22 +27,22 @@
 					unread: "Digby can't read its settings for answering. It goes on with the ones before, or with its defaults."
 				},
 				steps: {
-					damaged: "Save the settings of the DNS server again. Digby takes them over by itself.",
+					damaged: "Correct {field} in the settings of the DNS server and save them. Digby takes them over by itself.",
 					unread: "Digby tries again by itself. If it stays, save the settings of the DNS server again."
 				}
 			},
 			stranger: {
 				page: {
-					outside: "{address} asks Digby for names but isn't in an internal view.",
+					outside: "{address} asks Digby for names but isn't in an internal view, so names on the internet don't work for it.",
 					recursion: "{address} is in an internal view that may not look up names on the internet."
 				},
 				message: {
-					outside: "A device or your router asks Digby for names but is treated as a stranger. Names on the internet fail behind it.",
-					recursion: "A device or your router asks Digby for names but is treated as a stranger. Names on the internet fail behind it."
+					outside: "A device or your router asks Digby for names but is treated as a stranger. Names on the internet fail for it and for everything behind it.",
+					recursion: "A device or your router asks Digby for names but is treated as a stranger. Names on the internet fail for it and for everything behind it."
 				},
 				steps: {
-					outside: "Open Views and add the address to an internal view. If it's meant to be so, acknowledge this.",
-					recursion: "Open Views and allow that view to look up names on the internet, or move the address to one that may. If it's meant to be so, acknowledge this."
+					outside: "If the device belongs to your home, open Views and add its address, or its whole network, to a view with “Internal only” and “Recursion” switched on. If it's meant to be so, choose “I know about this”.",
+					recursion: "Open Views and switch on “Recursion” for that view, or add the address to an internal view that has it. If it's meant to be so, choose “I know about this”."
 				}
 			}
 		}
