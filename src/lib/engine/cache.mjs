@@ -216,7 +216,7 @@ function targetsOf(answer, info) {
 /**
  * May an answer be kept or served beyond its TTL (CLDMV/digby#165)? Only a resolver's answer with `extend: false` may not; the field
  * is there only then. Such an answer is not raised to `cache.ttl.min`, is never served stale, is never refreshed early, and takes
- * the place of no good answer that has not run out. Whatever would lengthen an answer's life asks here, and nothing else reads the field.
+ * the place of no good answer that can still be used. Whatever would lengthen an answer's life asks here, and nothing else reads the field.
  * @param {object} answer
  * @returns {boolean}
  */
@@ -539,11 +539,15 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		return entry === undefined || entry.failure !== null || clock.now() >= entry.expires ? null : entry;
 	}
 
-	/** Whether what is kept under the key stays although this answer came: a good answer that has not run out gives way to none that may not be extended. */
-	function stays(key, answer) {
+	/**
+	 * Whether what is kept under the key stays although this answer came: a good answer that has not run out and that still holds
+	 * for the zones of the call gives way to none that may not be extended. One that no longer holds is used for nobody, and would
+	 * only send every question outside until it runs out.
+	 */
+	function stays(key, answer, call) {
 		if (mayOutlive(answer)) return false;
 		const old = unexpired(key);
-		return old !== null && !old.oversize;
+		return old !== null && !old.oversize && holds(old, call ?? NO_CONTEXT, false);
 	}
 
 	return {
@@ -617,18 +621,18 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		 * Keep a resolver answer under the lifetimes of 8.1. An answer with no lifetime is not kept, but its entry comes
 		 * back for the queries that waited for it. An older entry under the key goes either way, unless the answer counts over
 		 * the limit of one entry, when this throws and the older entry stays, or unless the answer may not be extended and the
-		 * older one is good and has not run out: then the older one stays, and the new entry is only handed back. The entry holds
+		 * older one is good, has not run out and holds for the call's zones: then the older one stays, and the new entry is only handed back. The entry holds
 		 * the answer as `capped` leaves it.
 		 * @param {string} key
 		 * @param {object} info - `{ name, type, class, view, lan, route, dnssec, unchecked }`
 		 * @param {object} answer - what the resolver returned
-		 * @param {{ asked?: object[] | null, zones?: object | null }} [call] - what `address` told the call, and the zones index it began with
+		 * @param {{ asked?: object[] | null, zones?: object | null, address?: Function, stop?: Function }} [call] - what `address` told the call, and the starter's own
 		 * @returns {object} the entry
 		 */
 		put(key, info, answer, call) {
 			// made first, so an answer that can't be kept leaves the older entry as it was
 			const { ttl, entry } = entryFor(key, info, answer, call);
-			if (stays(key, answer)) return entry;
+			if (stays(key, answer, call)) return entry;
 			const old = entries.get(key);
 			if (old !== undefined) remove(old);
 			if (lasting(ttl)) add(entry);
@@ -637,12 +641,12 @@ export function createCache({ clock, policy, reply, format, stats }) {
 
 		/**
 		 * Would `put` store this answer? Not one without a lifetime, nor one over the size of an entry or of the whole cache, nor
-		 * one that may not be extended while a good answer has not run out. Nothing is changed. The parameters are those of `put`.
+		 * one that may not be extended while a good answer can still be used (`stays`). Nothing is changed. The parameters are those of `put`.
 		 */
 		keeps(key, info, answer, call) {
 			try {
 				const { ttl, entry } = entryFor(key, info, answer, call);
-				return lasting(ttl) && fits(entry) && !stays(key, answer);
+				return lasting(ttl) && fits(entry) && !stays(key, answer, call);
 			} catch (error) {
 				if (error.code === "too-big") return false;
 				throw error;

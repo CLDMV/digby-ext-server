@@ -13,7 +13,7 @@ import { createClock } from "../helpers/clock.mjs";
 import { wire } from "../helpers/codec.mjs";
 import { CLASS, TYPE, zeroStats } from "../helpers/reply-fixtures.mjs";
 import { down, env, follow, hosted, lan, once, settle, short } from "../helpers/s7b-env.mjs";
-import { alias, part, recA, recCname, recNsec, recSoa } from "../helpers/s3-zones.mjs";
+import { alias, host, indexOf, part, recA, recCname, recNsec, recSoa } from "../helpers/s3-zones.mjs";
 import { make, NAME } from "../helpers/x6-env.mjs";
 
 /** The answer with the mark, or as it is. */
@@ -127,6 +127,16 @@ describe("an answer that must not outlive its TTL", () => {
 		expect(await once(api, { name: NAME }, lan(), down)).toMatch(/^2 /);
 	});
 
+	it("takes the place of an answer our zones no longer allow, so that not every question goes outside until that one runs out", async () => {
+		const zones = [hosted("example.com.", { "hop.example.com.": host("10.0.10.20") })];
+		const api = await env({ zones, answers: (question, options, n) => marking(n > 1, follow(options, question.name, "hop.example.com.")), policy: policy() });
+		// kept cut at our own name, and good only while that is ours
+		expect(await once(api, { name: "www.example.net." })).toBe("0 [] hop.example.com. 10.0.10.20");
+		api.push(indexOf([]));
+		for (let i = 0; i < 3; i++) expect(await once(api, { name: "www.example.net." })).toBe("0 [] hop.example.com. 203.0.113.7");
+		expect(api.calls).toHaveLength(2);
+	});
+
 	for (const marked of [true, false]) {
 		it(`${marked ? "does not serve" : "serves stale"} the part of a chain past its TTL, ${marked ? "marked" : "unmarked"}`, async () => {
 			const zones = [hosted("example.com.", { "hop.example.com.": alias("end.example.org.") })];
@@ -203,6 +213,19 @@ describe("the cache with a marked answer", () => {
 		expect(cache.keeps(KEY, INFO, answer(true, "10.0.20.3"))).toBe(true);
 		cache.put(KEY, INFO, answer(true, "10.0.20.3"));
 		expect(kept(cache)).toBe("10.0.20.3");
+	});
+
+	it("puts a marked answer over a live one that no longer holds, and not while it holds", () => {
+		const { cache } = made();
+		cache.put(KEY, INFO, { rcode: 0, answers: [recCname(NAME, "hop.example.com.", 60)], authorities: [], authenticated: false, next: "hop.example.com." });
+		const call = (ours) => ({ asked: null, zones: {}, stop: () => ours });
+		const isMarked = () => cache.lookup(KEY).entry.answer.extend === false;
+		expect(cache.keeps(KEY, INFO, answer(true, "10.0.20.2"), call(true))).toBe(false);
+		cache.put(KEY, INFO, answer(true, "10.0.20.2"), call(true));
+		expect(isMarked()).toBe(false);
+		expect(cache.keeps(KEY, INFO, answer(true, "10.0.20.2"), call(false))).toBe(true);
+		cache.put(KEY, INFO, answer(true, "10.0.20.2"), call(false));
+		expect(isMarked()).toBe(true);
 	});
 
 	it("replaces a marked or unmarked answer with an unmarked one as before", () => {
