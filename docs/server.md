@@ -125,7 +125,46 @@ The engine answers over four transports. What differs between them is one table,
 
 The engine takes all four; nothing listens for `tls` or `https` yet.
 
+A TCP session (`src/lib/engine/session.mjs`) is told its transport, `tcp` unless it is told otherwise, and hands it to the engine. It never reads it off the port.
+
 **Padding.** A question over `tls` or `https` that carries the padding option (RFC 7830) gets a reply padded to the next multiple of 468 octets (RFC 8467 section 4.1), at most 65,535. The UDP size in the question's OPT record doesn't cap it: RFC 7830 section 4 says it does, but that size is about UDP. Over UDP and plain TCP the option is ignored. These replies stay unpadded: those to a question without the option, those without an OPT record (the message couldn't be read, it wasn't a query, or the engine failed on it), and those of 65,532 octets and more.
+
+## The certificate for encrypted DNS (CLDMV/digby#115)
+
+One function, `certificateState` in `src/lib/certificate.mjs`, says whether the certificate is good for devices and, if not, what is wrong. Nothing else judges it. Nothing calls it yet. The texts are in `i18n/en-us.jsonv` under `server.finding.certificate`.
+
+The first state that fits counts:
+
+| State | When | Weight of the finding |
+|---|---|---|
+| `off` | encrypted DNS is switched off | none |
+| `unnamed` | no name is chosen | none |
+| `unset` | the app's configuration names no certificate | `outage` |
+| `missing`, `unreadable`, `mismatch` | nothing listens because the certificate's files can't be used | `outage` |
+| `unknown` | it can't be told | none |
+| `self` | the certificate is self-signed | `outage` |
+| `early` | it isn't valid yet | `outage` |
+| `expired` | it ran out | `outage` |
+| `name` | it isn't for the name | `outage` |
+| `address` | Digby has no address record for the name | `outage` |
+| `refused` | the renewed certificate wasn't accepted | `risk` |
+| `soon` | less than 14 days are left, or less than a third of its lifetime if that is shorter | `risk` |
+| `good` | otherwise | none |
+
+Whether the port is open is told apart from the state, and comes from the listener alone: a good certificate can be closed, because the port is taken.
+
+**A bad certificate stays in service.** Where rummage can serve it, it does, and the state says what is wrong. A device that doesn't check the certificate still gets encryption; one that does refuses it.
+
+**Port 853 never answers unencrypted.** When the certificate can't be used the port is closed. Digby doesn't listen there again without TLS. Plain DNS on port 53 is a listener of its own and goes on in every state.
+
+**The app's configuration. Not working yet:** nothing listens for `dot` until rummage can open a TLS listener. These will be the lines:
+
+```js
+network: { "@cldmv/digby-ext-server": {
+	listen: ["dns", "dot"],
+	certificate: { dot: { key: "tls/dns-key.pem", cert: "tls/dns-chain.pem" } }
+} }
+```
 
 ## When you change a zone
 
