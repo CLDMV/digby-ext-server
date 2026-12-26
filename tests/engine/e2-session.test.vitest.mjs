@@ -102,6 +102,9 @@ describe("E2 session: over TLS", () => {
 		full.far.send(joined(Array.from({ length: 200 }, (_, i) => withPrefix(slow(i + 1)))));
 		await until(() => first.calls.length >= 64);
 		await settle();
+		// a turn starts 64 too: the next turn comes first, so that only the pipeline holds the rest back
+		full.clock.advance(0);
+		await settle();
 		const reached = { calls: first.calls.length, queries: full.counters().queries.tls };
 		full.session.close();
 		first.releaseAll();

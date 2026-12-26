@@ -300,7 +300,7 @@ describe("E2 certificate", () => {
 	it("E2 sources: certificate.mjs and session.mjs import nothing", async () => {
 		const imports = (file) => {
 			const code = readFileSync(new URL(file, import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-			return code.match(/^\s*import\b.*|\bimport\s*\(.*|\brequire\s*\(.*|^\s*export\b.*\bfrom\b.*/gm) ?? [];
+			return code.match(/^\s*import\b.*|\bimport\s*\(.*|\brequire\s*\(.*|^\s*export\s*(?:\*(?:\s*as\s+\w+)?|\{[^}]*\})\s*from\b.*/gm) ?? [];
 		};
 		expect({
 			control: imports("../src/lib/engine/engine.mjs").length > 0,
