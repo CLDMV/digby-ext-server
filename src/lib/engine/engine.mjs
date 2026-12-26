@@ -34,16 +34,19 @@
  * takes what a packet would be sent. It leaves nothing behind: no limit, no count, no use of the memory, no call anybody joins.
  */
 
-import { clientKey, parseAddress } from "./address.mjs";
+import { clientKey, listenerKey, parseAddress, textOf } from "./address.mjs";
 import { answer, handedOut, resume, whole } from "./answer.mjs";
+import { createAskers } from "./askers.mjs";
 import { createBodies } from "./bodies.mjs";
 import { cacheKey, createCache } from "./cache.mjs";
+import { classified } from "./classified.mjs";
 import { setWire } from "./codec.mjs";
 import { createCookies } from "./cookie.mjs";
 import { extended, extendedText } from "./extended.mjs";
 import { createLimiter } from "./limiter.mjs";
 import { createMiss } from "./miss.mjs";
 import { fold } from "./names.mjs";
+import { createNear } from "./near.mjs";
 import { readPolicy } from "./policy.mjs";
 import { createReply } from "./reply.mjs";
 import { copyStats, createStats } from "./stats.mjs";
@@ -75,18 +78,6 @@ const MAX_PARTS_SIZE = 65_536;
 const STALE_TTL = 30;
 /** The timers of a running server. */
 const TIMERS = Object.freeze({ set: (fn, ms) => setTimeout(fn, ms), clear: (id) => clearTimeout(id) });
-
-/**
- * The text of a parsed address, so one address has one text: dotted decimal for 4 octets, eight lowercase hex groups for 16.
- * @param {Uint8Array} octets
- * @returns {string}
- */
-function textOf(octets) {
-	if (octets.length === 4) return octets.join(".");
-	const groups = [];
-	for (let i = 0; i < 16; i += 2) groups.push(((octets[i] << 8) | octets[i + 1]).toString(16));
-	return groups.join(":");
-}
 
 /**
  * The octets of a query that a waiting query keeps: the header and the question, when the name of the question has no pointer in it
@@ -132,21 +123,6 @@ const lookupError = (code, message, more = {}) => Object.assign(new Error(messag
 /** What a lookup is told when its call failed because nothing may be sent, or null for any other failure. */
 const unsent = (out) => (out?.code === "read-only" ? lookupError("READ_ONLY", out.message ?? "nothing may be sent", { cached: out.cached ?? null }) : null);
 const notReady = () => lookupError("NOT_READY", "the server isn't running, or has no views and zones yet", { field: "server" });
-
-/**
- * What a client classifies as under a views snapshot.
- * @param {object} views
- * @param {string} text - the client's address
- * @param {string|null} listener
- * @returns {object} `{ view, recursion, internal, isLan }`
- */
-function classified(views, text, listener) {
-	const client = views.classify(text, listener);
-	if (client === null || typeof client !== "object" || typeof client.view !== "string") {
-		throw Object.assign(new Error("classify gave no view"), { code: "BAD_CLASSIFY" });
-	}
-	return client;
-}
 
 /**
  * Put into a query what its decoded message says.
@@ -279,9 +255,11 @@ function refuse(message, field) {
  * @param {object} [args.log]
  * @param {object} [args.misses] - replaces the misses, for tests
  * @param {(stats: object) => object} [args.bodies] - makes the store of bodies for a generation, for tests that watch it
+ * @param {object} [args.askers] - the list of who asks (`createAskers`); its `views` has to give the snapshot the engine has. Without
+ *   one the engine makes its own, which knows no networks of this machine
  * @returns {{ open: Function, lookup: Function, configure: Function, status: Function, cache: { flush: Function, dump: Function }, close: Function }}
  */
-export function createEngine({ wire, snapshots, resolve = null, own = null, policy, clock, timers, random, log, misses: injected, bodies: makeBodies = (counters) => createBodies({ stats: counters }) } = {}) {
+export function createEngine({ wire, snapshots, resolve = null, own = null, policy, clock, timers, random, log, misses: injected, bodies: makeBodies = (counters) => createBodies({ stats: counters }), askers: held } = {}) {
 	if (wire === null || typeof wire !== "object") throw refuse("createEngine needs the wire surface", "wire");
 	if (typeof snapshots !== "function") throw refuse("createEngine needs a snapshots function", "snapshots");
 	if (typeof clock?.now !== "function" || typeof clock?.wall !== "function") throw refuse("createEngine needs a clock with now and wall", "clock");
@@ -306,6 +284,9 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 					resolve(question, { ...options, address: (host, from) => options.address(host, from === null || from === undefined ? null : { kind: from.kind, zone: from.zone }) });
 	const misses = injected ?? createMiss({ stats, clock, timers: timers ?? TIMERS, policy: current, cache, resolve: resolver, network: clientKey });
 	void log;
+	// who asks, for the devices that are in no internal view (CLDMV/digby#113)
+	const askers =
+		held ?? createAskers({ near: createNear({ standard: (octets) => wire.address.standard(octets), own: () => [], clock }), views: () => snapshots()?.views ?? null, clock });
 
 	let generation = null;
 	let closed = false;
@@ -339,7 +320,7 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 	 * @returns {object} `{ view, recursion, internal, isLan }`
 	 */
 	function classify(g, text, listener) {
-		const key = listener === null ? text : `${text}|${listener}`;
+		const key = listenerKey(text, listener);
 		let client = g.clients.get(key);
 		if (client !== undefined) return client;
 		client = classified(g.views, text, listener);
@@ -396,7 +377,9 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 		takeArg.internal = internal;
 		takeArg.cookie = q.verdict;
 		takeArg.transport = q.channel.transport;
-		return limiter.take(takeArg);
+		const verdict = limiter.take(takeArg);
+		if (verdict !== "pass" && q.client) askers.turned(q.addr, q.channel.listener);
+		return verdict;
 	}
 
 	/**
@@ -602,6 +585,8 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 			return;
 		}
 		const out = made(q, g, client, key, question, stored, result, store, ttl);
+		// a slip is noted by `limited`. An error that says nothing about names (`sendError`) is no refusal of them
+		if (out.rcode === REFUSED) askers.turned(q.addr, q.channel.listener);
 		deliver(q, out.bytes, out.tail, out.rcode, out.source, true);
 	}
 
@@ -847,6 +832,8 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 			return servfail(q, null, g.zones === null ? NOT_READY : null);
 		}
 		q.client = client;
+		// a question that waited runs through here again, and counts once
+		if (!q.waited) askers.asked(q.addr, q.channel.listener, client);
 		// here and not in `handle`: the limit for errors has to know the client, and many devices share a router's address
 		if (q.back) return servfail(q, client, null);
 		if (g.zones === null) return servfail(q, client, NOT_READY);
@@ -1176,7 +1163,8 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 				bodies,
 				pending: { total: open.waiting, limit: current.pending.total },
 				counters: copyStats(stats),
-				listeners: []
+				listeners: [],
+				askers: { strangers: askers.strangers(), ...askers.size() }
 			};
 		},
 

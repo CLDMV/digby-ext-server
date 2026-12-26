@@ -28,10 +28,13 @@
 import { self } from "@cldmv/rummage/runtime";
 import { setupSettings } from "@cldmv/rummage/storage";
 import { settings as _settingsSchema } from "../../../sql/settings.mjs";
+import { machineNetworks, startAskers } from "../../lib/askers-now.mjs";
+import { createAskers } from "../../lib/engine/askers.mjs";
+import { createNear } from "../../lib/engine/near.mjs";
 import { clear as clearHolds } from "../../lib/holds.mjs";
 import { createPolicyReader, holdPolicyReader, policyReader } from "../../lib/policy-record.mjs";
-import { running, start, stop } from "../../lib/running.mjs";
-import { clearPointers } from "../../lib/state.mjs";
+import { clock, running, start, stop } from "../../lib/running.mjs";
+import { clearPointers, current } from "../../lib/state.mjs";
 import { createUpstream, hold as holdUpstream, peek as upstreamOf } from "../../lib/upstream.mjs";
 // Uncomment when you have tables to query:
 // import { eq } from "@cldmv/rummage/storage";
@@ -74,6 +77,11 @@ export function activate(context) {
 			`digby-ext-server requires the @cldmv/digby-ext-wire extension — self.wire.decode is ${wire === undefined ? "undefined" : typeof wire.decode}, not a function: the wire surface is not mounted or does not publish decode`
 		);
 	}
+
+	// Who asks, for the devices in no internal view (CLDMV/digby#113): a new list, before the engine that counts into it is made. The
+	// wire surface is asked at the call, so only a question from an address that isn't inside needs `address.standard`.
+	const near = createNear({ standard: (octets) => wire.address.standard(octets), own: machineNetworks, clock });
+	startAskers(createAskers({ near, views: () => current("views"), clock }));
 
 	// Reading own settings (fast — the storage tier directly, no access check for self):
 	// const theme = await context.storage.settings.get("theme");
@@ -143,6 +151,7 @@ export function deactivate() {
 	holdPolicyReader(null);
 	// The engine first: closing it ends its calls to the resolver over their signal. Then the way to the resolver.
 	stop();
+	startAskers();
 	upstreamOf()?.stop();
 	holdUpstream(null);
 }

@@ -238,13 +238,15 @@ that entered through the composed api — capture what a stored closure needs du
 
 The commands below. Zones and views push their snapshots through the leaves above.
 
+`server.askers.leaving(classify)`, for the views extension only: of the busy addresses that are inside now (more than 50 questions in ten minutes), those that wouldn't be under `classify`, a function `(address, listener)` of the views as they would be. Each is `{ address, listener, asked, before, after }`, at most 64, public addresses of an internal view included. It changes nothing, and it throws what `classify` throws.
+
 ## Commands
 
 The server makes its engine when it starts. Without a resolver every question that has to leave your zones is SERVFAIL, as described above.
 
 | Command | Answers | Who may run it |
 |---|---|---|
-| `server.stats` | the state of the engine, and `policy: { source, error, current }` | signed-in people |
+| `server.stats` | the state of the engine, and `policy: { source, error, current }`; for administrators `askers` too, see [private addresses that count as strangers](#private-addresses-that-count-as-strangers) | signed-in people; `askers` for administrators only |
 | `server.lookup` | what a device, or a view, would be answered for a name now; see [Looking a name up](#looking-a-name-up) | signed-in people for what your own zones answer; everything else, `source` and `elapsed` for administrators only |
 | `server.cache.flush` | `{ removed, displaced }`; takes `{ name, view, below }`, and empties everything without them. A name may be written with or without the last dot; one that isn't a domain name is `BAD_NAME`, and an argument that isn't such an object, or has another key, is `BAD_ARGUMENT` | administrators whose key may write. A read-only one is refused `read-only` |
 | `server.cache.dump` | one page of what is kept, `{ entries, next }`; takes `{ after, limit }` | administrators, read-only ones included. It shows what clients looked up. A record that can't be written out is shown as `; a record that can't be written out` |
@@ -305,6 +307,12 @@ One of `client` and `view` is needed. The device played sends EDNS with the serv
 | `READ_ONLY` | the installation may send nothing. An expired answer is not given; the refusal says that there is one. Where a device gets your zone's own answer without the call (a DS question at the name of a zone), a lookup shows that answer. Where a device asked for the same name moments before and nothing could be sent, the failure is still kept, and a lookup answers `SERVFAIL` as that device was answered |
 
 Don't call it from inside an action that holds the write gate: rummage sends nothing from there.
+
+## Private addresses that count as strangers
+
+A device with a private address that no internal view covers gets no names from the internet, and if it is the router, neither does anything behind it. Digby counts the questions of each address on each listener over the last ten minutes. Such an address is listed once a question of it was refused or limited, or after more than 50 questions in the window. The reason is `outside` (no internal view) or `recursion` (an internal view that may not use recursion). "Private" means the private ranges and this machine's own networks: a device with a public address, or one that comes through a tunnel, isn't noticed.
+
+`server.stats` gives administrators `askers: { strangers, kept, missed }`: at most 64 strangers, the busiest first, each with `address`, `listener`, `asked`, `refused`, `reason` and `since` (seconds). A change of the views shows at once, before the address asks again. An address leaves the list when it is inside again, or after a day without a question. The list is in memory only, holds at most 1,024 addresses (`missed` counts the questions it had no room for), and is empty after a restart.
 
 ## Checking by hand
 

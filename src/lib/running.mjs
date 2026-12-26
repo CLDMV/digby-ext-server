@@ -18,9 +18,13 @@
  * the leaves.
  */
 
+import { askersNow } from "./askers-now.mjs";
 import { createEngine } from "./engine/engine.mjs";
 import { refusal } from "./refusal.mjs";
 import { current } from "./state.mjs";
+
+/** The clock of the engine and of what runs beside it. `now` is performance.now() because the resolver reads its deadline on that clock; `wall` is Unix seconds, for cookies. */
+export const clock = Object.freeze({ now: () => performance.now(), wall: () => Date.now() / 1000 });
 
 let live = null;
 
@@ -36,9 +40,9 @@ export function start({ wire, resolve = null, own = null }) {
 		resolve,
 		own,
 		snapshots: () => ({ views: current("views"), zones: current("zones") }),
-		// `now` is performance.now() because the resolver reads its deadline on that clock; `wall` is Unix seconds, for cookies
-		clock: { now: () => performance.now(), wall: () => Date.now() / 1000 },
-		random: (n) => crypto.getRandomValues(new Uint8Array(n))
+		clock,
+		random: (n) => crypto.getRandomValues(new Uint8Array(n)),
+		askers: askersNow()
 	});
 	live = engine;
 	return engine;

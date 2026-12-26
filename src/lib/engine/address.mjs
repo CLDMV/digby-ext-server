@@ -119,6 +119,21 @@ export function parseAddress(text) {
 }
 
 /**
+ * The text of a parsed address, so one address has one text: dotted decimal for 4 octets, eight lowercase hex groups for 16.
+ * @param {Uint8Array} octets
+ * @returns {string}
+ */
+export function textOf(octets) {
+	if (octets.length === 4) return octets.join(".");
+	const groups = [];
+	for (let i = 0; i < 16; i += 2) groups.push(((octets[i] << 8) | octets[i + 1]).toString(16));
+	return groups.join(":");
+}
+
+/** The key of a client on a listener: what a view can hang on. */
+export const listenerKey = (text, listener) => (listener === null ? text : `${text}|${listener}`);
+
+/**
  * Parse a network such as `10.0.10.0/24`, or a single address (a host range). Bits past the prefix are cleared.
  * @param {string} text
  * @returns {{ octets: Uint8Array, bits: number }|null} `null` when the text is not a range

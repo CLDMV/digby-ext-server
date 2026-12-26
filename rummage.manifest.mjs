@@ -66,6 +66,8 @@ export default {
 		"snapshot.set": ["@cldmv/digby-ext-views"],
 		"snapshot.zones.set": ["@cldmv/digby-ext-zones"],
 		"snapshot.zones.hold": ["@cldmv/digby-ext-zones"],
-		"snapshot.zones.release": ["@cldmv/digby-ext-zones"]
+		"snapshot.zones.release": ["@cldmv/digby-ext-zones"],
+		// Who would stop being inside under a classifier that isn't saved yet (CLDMV/digby#113): views asks before it saves.
+		"askers.leaving": ["@cldmv/digby-ext-views"]
 	}
 };
