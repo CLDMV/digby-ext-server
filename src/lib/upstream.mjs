@@ -135,6 +135,8 @@ export function createUpstream({ reach, apart, now }) {
 		if (found === null) return false;
 		try {
 			const said = apart(() => found.listeners.own(bytes, from));
+			// a promise is no answer, and one that rejects must not end the process
+			if (typeof said?.then === "function") said.then(undefined, () => {});
 			return said === true || said === "back" ? said : false;
 		} catch {
 			forget();
