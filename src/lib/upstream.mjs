@@ -120,7 +120,8 @@ export function createUpstream({ reach, apart, now }) {
 				throw error;
 			}
 			forget();
-			if (code !== "PERMISSION_DENIED" && find() !== null) throw error;
+			// the same leaves are still there: what was thrown is the resolver's own. Else they are gone, or we may not call them
+			if (code !== "PERMISSION_DENIED" && find() === found) throw error;
 			again();
 			throw unready(error);
 		}
