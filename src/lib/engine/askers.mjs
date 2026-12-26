@@ -28,6 +28,7 @@ import { classified } from "./classified.mjs";
 const MINUTE = 60_000;
 /** The minutes counted: the running one and the nine before it. */
 const SLOTS = 10;
+const WINDOW = SLOTS * MINUTE;
 /** More questions than this in the window make an address busy. */
 const BUSY = 50;
 /** How long a stranger that asks nothing stays one, in ms. */
@@ -35,7 +36,7 @@ const LASTS = 24 * 60 * MINUTE;
 /** The most entries, and how many a full table keeps when it is tidied. */
 const LIMIT = 1024;
 const KEEP = 512;
-/** The most entries of one answer. */
+/** The most entries of one answer, and the strangers a full table holds a place for. */
 const SHOWN = 64;
 
 /**
@@ -66,6 +67,30 @@ const busy = (entry, minute) => countOf(entry, minute) > BUSY;
 /** The entries with their counts, the most questions first, then the latest. */
 function busiest(entries, minute) {
 	return entries.map((entry) => ({ entry, asked: countOf(entry, minute) })).sort((a, b) => b.asked - a.asked || b.entry.last - a.entry.last);
+}
+
+/** How long an entry has asked, less how long it has been silent, in whole windows. A burst has none, whatever it asks. */
+const standing = (entry, now) => Math.trunc((2 * entry.last - entry.first - now) / WINDOW);
+
+/**
+ * Who stays in a full table, `KEEP` at most. First the strangers that have been one the longest, `SHOWN` at most: a router refused once
+ * hours ago asks too little to stay by itself, and a later burst of refused ones can't take its place. Then whoever has asked over the
+ * longest time, and among equals the one with the most questions. Who has been silent for a window longer than it ever asked goes.
+ * @param {object[]} entries
+ * @param {number} now
+ * @returns {Set<object>}
+ */
+function staying(entries, now) {
+	const kept = new Set(
+		entries
+			.filter((entry) => entry.since !== null)
+			.sort((a, b) => a.since - b.since)
+			.slice(0, SHOWN)
+	);
+	const others = busiest(entries, minuteOf(now)).filter(({ entry }) => !kept.has(entry) && standing(entry, now) >= 0);
+	others.sort((a, b) => standing(b.entry, now) - standing(a.entry, now));
+	for (const { entry } of others.slice(0, KEEP - kept.size)) kept.add(entry);
+	return kept;
 }
 
 /** What `leaving` says of the view a client is in. */
@@ -125,19 +150,15 @@ export function createAskers({ near, views, clock }) {
 	}
 
 	/**
-	 * Make room in a full table: what is quiet and no stranger goes, then all but the busiest. At most once a minute.
+	 * Make room in a full table: all but those that `staying` names go. At most once a minute.
 	 * @param {number} now
 	 */
 	function tidy(now) {
 		if (now - tidied < MINUTE) return;
 		tidied = now;
-		const minute = minuteOf(now);
-		for (const [key, entry] of table) {
-			lapse(entry, now);
-			if (entry.since === null && countOf(entry, minute) === 0) table.delete(key);
-		}
-		if (table.size <= KEEP) return;
-		for (const { entry } of busiest([...table.values()], minute).slice(KEEP)) table.delete(entry.key);
+		for (const entry of table.values()) lapse(entry, now);
+		const kept = staying([...table.values()], now);
+		for (const [key, entry] of table) if (!kept.has(entry)) table.delete(key);
 	}
 
 	return {
@@ -161,7 +182,7 @@ export function createAskers({ near, views, clock }) {
 					missed++;
 					return;
 				}
-				entry = { key, text, listener, near: local, slots: new Array(SLOTS).fill(0), minute, last: now, client, turned: false, since: null };
+				entry = { text, listener, near: local, slots: new Array(SLOTS).fill(0), minute, first: now, last: now, client, turned: false, since: null };
 				table.set(key, entry);
 			} else {
 				lapse(entry, now);

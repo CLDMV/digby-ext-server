@@ -378,7 +378,7 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 		takeArg.cookie = q.verdict;
 		takeArg.transport = q.channel.transport;
 		const verdict = limiter.take(takeArg);
-		if (verdict !== "pass" && q.client) askers.turned(q.addr, q.channel.listener);
+		if (verdict !== "pass" && q.client && !q.back) askers.turned(q.addr, q.channel.listener);
 		return verdict;
 	}
 
@@ -832,8 +832,8 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 			return servfail(q, null, g.zones === null ? NOT_READY : null);
 		}
 		q.client = client;
-		// a question that waited runs through here again, and counts once
-		if (!q.waited) askers.asked(q.addr, q.channel.listener, client);
+		// a question that waited runs through here again, and counts once. One of our own that came back is no question of its sender
+		if (!q.waited && !q.back) askers.asked(q.addr, q.channel.listener, client);
 		// here and not in `handle`: the limit for errors has to know the client, and many devices share a router's address
 		if (q.back) return servfail(q, client, null);
 		if (g.zones === null) return servfail(q, client, NOT_READY);

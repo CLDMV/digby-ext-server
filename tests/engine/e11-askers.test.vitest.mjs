@@ -155,6 +155,70 @@ describe("a full table", () => {
 		expect(env.askers.size()).toEqual({ kept: 513, missed: 0 });
 		expect(env.askers.strangers()[0]).toMatchObject({ address: "10.0.10.1", asked: 60 });
 	});
+
+	it("A17 a burst pushes off neither a device that has been here for hours nor the router refused before it", async () => {
+		const [router, device] = ["10.0.10.1", "10.0.10.2"];
+		const env = await askersEnv({ views: viewsOf((address) => (address === device ? HOME : SHUT)) });
+		env.ask(router);
+		env.turn(router);
+		for (let hour = 0; hour < 4; hour++) {
+			env.ask(device);
+			env.clock.advance(hour < 3 ? 60 * MINUTE : 5 * MINUTE);
+		}
+		for (let n = 0; n < 1022; n++) {
+			env.ask(many(n), 2);
+			env.turn(many(n));
+		}
+		expect(env.askers.size()).toEqual({ kept: 1024, missed: 0 });
+		env.ask(many(1022));
+		expect(env.askers.size()).toEqual({ kept: 513, missed: 0 });
+		// everybody else inside, so the router is seen however little it asked
+		env.held.views = viewsOf((address) => (address === router ? SHUT : HOME), 2);
+		expect(env.askers.strangers()).toMatchObject([{ address: router, asked: 0, refused: true }]);
+		// the device still has its entry: another question makes none
+		env.ask(device);
+		expect(env.askers.size().kept).toBe(513);
+	});
+
+	it("A17 holds a place for 64 strangers and no more", async () => {
+		const env = await askersEnv({ views: viewsOf((address) => (address.startsWith("10.0.20.") && Number(address.slice(8)) < 70 ? SHUT : HOME)) });
+		for (let n = 0; n < 70; n++) {
+			env.ask(many(n));
+			env.turn(many(n));
+			env.clock.advance(1000);
+		}
+		env.clock.advance(60 * MINUTE);
+		for (let n = 70; n < 1024; n++) env.ask(many(n));
+		env.ask("10.0.10.1");
+		expect(env.askers.size()).toEqual({ kept: 513, missed: 0 });
+		expect(env.named().sort()).toEqual(Array.from({ length: 64 }, (_, n) => many(n)).sort());
+	});
+
+	it("A17 holds that place for a day", async () => {
+		for (const [silent, kept] of [
+			[DAY - MINUTE, 65],
+			[DAY, 1]
+		]) {
+			const env = await askersEnv({ views: viewsOf(() => SHUT) });
+			for (let n = 0; n < 1024; n++) {
+				env.ask(many(n));
+				env.turn(many(n));
+			}
+			env.clock.advance(silent);
+			env.ask("10.0.10.1");
+			expect(env.askers.size()).toEqual({ kept, missed: 0 });
+		}
+	});
+
+	it("A17 among those that came in the same ten minutes the busiest stay", async () => {
+		const env = await askersEnv();
+		env.ask("10.0.10.1", 60);
+		env.clock.advance(MINUTE);
+		for (let n = 0; n < 1023; n++) env.ask(many(n));
+		env.ask("10.0.10.2");
+		expect(env.askers.size()).toEqual({ kept: 513, missed: 0 });
+		expect(env.askers.leaving(() => PUBLIC)).toMatchObject([{ address: "10.0.10.1", asked: 60 }]);
+	});
 });
 
 describe("what would leave under another classifier", () => {

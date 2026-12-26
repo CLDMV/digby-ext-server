@@ -99,6 +99,37 @@ describe("who is a stranger", () => {
 		expect(askers(api)).toEqual({ strangers: [], kept: 1, missed: 0 });
 	});
 
+	it("A13 counts no lookup and no early refresh", async () => {
+		const shut = await make(SHUT);
+		expect((await shut.engine.lookup({ name: AWAY.name, type: 1, client: "10.0.10.1", listener: "lan" })).rcode).toBe(5);
+		expect(askers(shut)).toEqual({ strangers: [], kept: 0, missed: 0 });
+
+		const api = await make(PUBLIC);
+		for (let i = 0; i < 3; i++) await once(api, AWAY, ROUTER);
+		api.clock.advance(275_000);
+		await once(api, AWAY, ROUTER);
+		// the answer was popular and nearly over: the second call is the refresh
+		expect(api.calls).toHaveLength(2);
+		flood(api, 46);
+		expect(named(api)).toEqual([]);
+		flood(api, 1);
+		expect(askers(api).strangers).toMatchObject([{ asked: 51 }]);
+	});
+
+	it("A13 counts no packet of Digby's own that comes back, and takes no refusal from its limit", async () => {
+		const { createEngine } = await import("../../src/lib/engine/engine.mjs");
+		let back = true;
+		const api = await make(PUBLIC, { policy: { rrl: { rate: 1, slip: 0 } }, create: (args) => createEngine({ ...args, own: () => (back ? "back" : false) }) });
+		flood(api, 60);
+		expect(api.counters().dropped.limited).toBeGreaterThan(0);
+		expect(askers(api)).toEqual({ strangers: [], kept: 0, missed: 0 });
+		back = false;
+		flood(api, 1);
+		back = true;
+		flood(api, 60);
+		expect(askers(api)).toEqual({ strangers: [], kept: 1, missed: 0 });
+	});
+
 	it("A14 has one text for one address, and an entry for each listener", async () => {
 		const api = await make(SHUT);
 		const send = (address, listener = "lan") => createTransport(api.engine).udp({ listener }).raw(bytesOf({ ...AWAY, edns: edns() }), { address, port: 40000 });
