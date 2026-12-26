@@ -216,6 +216,7 @@ Names outside your zones are looked up by `@cldmv/digby-ext-resolver`. It is opt
 
 - **Without it** (not installed, switched off, or not ready) your own zones are answered as ever. A question that has to leave them is SERVFAIL with extended error 14, or gets an expired answer that is still kept. A private zone looks the same from outside as with the resolver running.
 - **The listeners** are handed to `upstream.listeners(list)`, the whole list after every bind. A resolver that isn't there, or that was started anew, is given them again with the first question that comes back `unready`, at most once a second. So the first question after a restart fails, and the resolver's status says it has no listeners until somebody asks.
+- **Its own packets.** A question of the resolver can come back to the server, over a router that asks Digby. The resolver alone knows its packets: it gives the server a function, which is asked for each query. The server takes that function again whenever it looks for the resolver, always before it hands over the listeners.
 - **The clock.** The deadline of a question is on `performance.now()`, so the engine's clock has to be that one. With another, every question ends at once with extended error 22.
 - **Stopping.** Close the engine first, which ends its calls to the resolver over their signal, then the upstream, which hands the resolver an empty list of listeners.
 

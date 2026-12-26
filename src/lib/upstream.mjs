@@ -39,7 +39,9 @@ export const peek = () => held;
  * @param {() => number} options.now milliseconds
  */
 export function createUpstream({ reach, apart, now }) {
+	/** The resolver's leaves, and its function that knows its own packets: always from the same look. */
 	let surface = null;
+	let arrived = null;
 	let looked = false;
 	let kept = null;
 	let told = false;
@@ -55,7 +57,10 @@ export function createUpstream({ reach, apart, now }) {
 		missing = undefined;
 		try {
 			const found = apart(reach);
-			if (typeof found?.resolve === "function") surface = found;
+			if (typeof found?.resolve === "function") {
+				arrived = apart(() => found.listeners.own());
+				surface = found;
+			}
 		} catch (error) {
 			missing = error;
 		}
@@ -64,6 +69,7 @@ export function createUpstream({ reach, apart, now }) {
 
 	function forget() {
 		surface = null;
+		arrived = null;
 		looked = false;
 	}
 
@@ -114,7 +120,7 @@ export function createUpstream({ reach, apart, now }) {
 			return await apart(() => found.resolve(question, options));
 		} catch (error) {
 			const code = error?.code;
-			// the resolver's codes are in small letters; the host's and slothlet's are not
+			// the resolver's codes are in small letters; a leaf that is gone, or that we may not call, has none or one in capitals
 			if (typeof code === "string" && /^[a-z]/.test(code)) {
 				if (code === "unready") again();
 				throw error;
@@ -127,26 +133,19 @@ export function createUpstream({ reach, apart, now }) {
 		}
 	}
 
-	// Synchronous, and without a warning: every packet comes through here. A missing resolver is not looked up for each of them;
-	// the next question looks again.
+	// Synchronous, and without a warning: every packet comes through here. So it calls the function the resolver gave, not a leaf,
+	// which costs more than 10 µs. The function is taken again before the resolver is given listeners, and without listeners it sends
+	// nothing: so after a restart of it none of its packets meets an old one. A missing resolver is not looked up for each packet;
+	// the next question looks again. What the function says is judged by the engine.
 	function own(bytes, from) {
-		if (stopped || (surface === null && looked)) return false;
-		const found = find();
-		if (found === null) return false;
-		try {
-			const said = apart(() => found.listeners.own(bytes, from));
-			// a promise is no answer, and one that rejects must not end the process
-			if (typeof said?.then === "function") said.then(undefined, () => {});
-			return said === true || said === "back" ? said : false;
-		} catch {
-			forget();
-			return false;
-		}
+		if (stopped || (surface === null && (looked || find() === null))) return false;
+		return arrived(bytes, from);
 	}
 
 	async function listeners(list) {
 		if (stopped) return;
 		kept = list.map((each) => ({ ...each }));
+		forget();
 		await tell(kept);
 	}
 
