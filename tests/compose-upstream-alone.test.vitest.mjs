@@ -41,6 +41,7 @@ describe("the server with no resolver in the host", () => {
 				await channel.raw(query, lan());
 				return shown(channel.sent.at(-1).bytes);
 			};
+			expect((await t.status()).resolver).toBe(false);
 			const own = await ask("www.example.net.", 1);
 			expect([own.rcode, own.answers.length]).toEqual([0, 1]);
 			expect(await ask("www.example.com.", 2)).toMatchObject({ rcode: 2, error: [14] });

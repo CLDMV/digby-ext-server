@@ -246,4 +246,15 @@ describe("upstream", () => {
 		await expect(world.up.resolve(QUESTION, {})).rejects.toMatchObject({ code: "unready" });
 		expect(s.told).toEqual([LIST]);
 	});
+	it("U11: says whether a resolver is there now", async () => {
+		const world = await make(undefined);
+		expect(world.up.there()).toBe(false);
+		world.leaves = standIn().leaves;
+		expect(world.up.there()).toBe(true);
+		world.leaves = undefined;
+		expect(world.up.there()).toBe(false);
+		world.leaves = standIn().leaves;
+		world.up.stop();
+		expect(world.up.there()).toBe(false);
+	});
 });

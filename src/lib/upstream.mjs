@@ -157,5 +157,12 @@ export function createUpstream({ reach, apart, now }) {
 		if (told) tell([]);
 	}
 
-	return Object.freeze({ resolve, own, listeners, stop });
+	// Whether a resolver is there to be asked, ready or not. Looked up now: it may have been switched off since the last question.
+	function there() {
+		if (stopped) return false;
+		forget();
+		return find() !== null;
+	}
+
+	return Object.freeze({ resolve, own, listeners, there, stop });
 }

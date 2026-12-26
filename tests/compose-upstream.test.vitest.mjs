@@ -194,6 +194,7 @@ describe("the server with the real resolver", () => {
 		const held = await t.run(async () => (await import("../node_modules/@cldmv/digby-ext-resolver/src/lib/live.mjs")).peek());
 		expect(held).not.toBeNull();
 		expect(await t.api.resolver.status()).toMatchObject({ mode: "forward", ready: true });
+		expect((await t.api.server.status()).resolver).toBe(true);
 	});
 
 	// first of the rows that call: a plain call through `callers` from no call of anybody's, as a socket's callback will be
@@ -328,6 +329,7 @@ describe("the server with the real resolver", () => {
 		expect(await t.setEnabled(RESOLVER, false)).toMatchObject({ ok: true });
 		expect(values(await ask("www.example.net.", { from: lan(100) }))).toEqual(["10.0.10.20"]);
 		expect(await ask("a.example.org.", { from: lan(101) })).toMatchObject({ rcode: 2, error: [14] });
+		expect((await t.api.server.status()).resolver).toBe(false);
 		expect(await t.setEnabled(RESOLVER, true)).toMatchObject({ ok: true });
 		await wired();
 		await turn();

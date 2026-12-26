@@ -108,7 +108,7 @@ After every wait the question is worked out again from the top: the client is cl
 
 **Memory.** At the default `pending.total` of 2,000 the outside answers held by waiting questions come to at most 125 MiB, and at the highest value the policy allows (20,000) to 1.25 GiB.
 
-**Without a resolver** (`status().resolver` is false) every question that has to leave the zones and isn't cached is SERVFAIL with extended error 14, Not Ready. A resolver that is there but not ready gives the same reply.
+**Without a resolver** (not installed, or switched off: `status().resolver` is false) every question that has to leave the zones and isn't cached is SERVFAIL with extended error 14, Not Ready. A resolver that is there but not ready gives the same reply.
 
 **What the resolver is told** with each question, beside the route, the client's view and the DNSSEC flags:
 

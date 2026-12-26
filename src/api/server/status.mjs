@@ -20,8 +20,10 @@
 
 import { policyReader } from "../../lib/policy-record.mjs";
 import { ready } from "../../lib/running.mjs";
+import { peek as upstreamOf } from "../../lib/upstream.mjs";
 
 export function status() {
 	const engine = ready();
-	return { ...engine.status(), policy: policyReader().state() };
+	// The engine knows only that it has a way to ask; whether a resolver is at the other end of it, the way knows.
+	return { ...engine.status(), resolver: upstreamOf()?.there() ?? false, policy: policyReader().state() };
 }
