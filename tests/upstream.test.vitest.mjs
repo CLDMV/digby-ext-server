@@ -113,6 +113,16 @@ describe("upstream", () => {
 			throw new TypeError("not a function");
 		};
 		await expect(third.up.resolve(QUESTION, {})).rejects.toMatchObject({ code: "unready", cause: expect.any(TypeError) });
+
+		// replaced between two questions: the old leaf throws, and there are new ones
+		const was = standIn();
+		const fourth = await make(was.leaves);
+		await fourth.up.resolve(QUESTION, {});
+		was.answer = () => {
+			fourth.leaves = standIn().leaves;
+			throw new TypeError("not a function");
+		};
+		await expect(fourth.up.resolve(QUESTION, {})).rejects.toMatchObject({ code: "unready" });
 	});
 
 	it("U3: hands on every rejection of the resolver as the object it was", async () => {
