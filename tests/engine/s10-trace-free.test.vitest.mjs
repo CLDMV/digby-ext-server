@@ -149,5 +149,4 @@ describe("lookup leaves nothing behind", () => {
 			expect(kept(api)).toEqual(full);
 		}
 	});
-
 });
