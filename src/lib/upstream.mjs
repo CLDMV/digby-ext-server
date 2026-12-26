@@ -51,8 +51,8 @@ export function createUpstream({ reach, apart, now, changed = () => {} }) {
 	let told = false;
 	let toldAt = -Infinity;
 	let stopped = false;
-	/** Has the resolver answered anything yet? Before that, nothing of it is kept. */
-	let answered = false;
+	/** May something of a resolver be kept? Not before it has answered, or a follow of it has failed while questions went on. */
+	let unsure = false;
 	let missing;
 	const warned = new Set();
 
@@ -77,7 +77,7 @@ export function createUpstream({ reach, apart, now, changed = () => {} }) {
 
 	/**
 	 * Be told of the entries for single domains, once for each resolver: other leaves (it was mounted again) or another `own` (it was
-	 * started again, and gives another one each time) are another resolver. Once it follows, all that was kept of the resolver goes:
+	 * started again, and gives another one each time) are another resolver. Once it follows, all that may be kept of the resolver goes:
 	 * nobody can say what changed while nobody followed, and an answer from a time without checking has no mark. An `unready` alone
 	 * says nothing of that: during an outage every question may end so, and what was kept is needed then.
 	 */
@@ -99,11 +99,12 @@ export function createUpstream({ reach, apart, now, changed = () => {} }) {
 		followed = mine;
 		mine.off = new Promise((resolve) => resolve(apart(() => found.trust.follow(told)))).then(
 			(off) => {
-				if (!stopped) changed(null, answered);
+				if (!stopped) changed(null, unsure);
 				return off;
 			},
 			(error) => {
 				say("the resolver can't be followed", error);
+				unsure = true;
 				// tried again at the next look
 				if (followed === mine) followed = null;
 				return null;
@@ -170,7 +171,7 @@ export function createUpstream({ reach, apart, now, changed = () => {} }) {
 		}
 		try {
 			const answer = await apart(() => found.resolve(question, options));
-			answered = true;
+			unsure = true;
 			return answer;
 		} catch (error) {
 			const code = error?.code;

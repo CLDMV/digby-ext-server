@@ -15,13 +15,12 @@
 
 /**
  * @fileoverview When the upstream says that everything kept of the resolver must go (CLDMV/digby#166): what the resolver says with
- * `all`, and every follow after the resolver has answered.
+ * `all`, and every follow once something of it may be kept.
  */
 
 import { describe, expect, it, vi } from "vitest";
 import { createUpstream } from "../src/lib/upstream.mjs";
 
-const LIST = [{ address: "10.0.10.53", port: 53 }];
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 /** One resolver: `own` is the same function all its life. */
@@ -86,12 +85,12 @@ describe("when everything has to go", () => {
 		expect(world.changed.at(-1)).toEqual([null, true]);
 	});
 
-	it("says it too when the follow failed while the resolver was answering", async () => {
+	it("says it too after a follow that failed, though no question has been answered yet", async () => {
 		const one = resolver({ refuse: 1 });
-		one.answer = () => ({ rcode: 0 });
+		one.answer = () => new Promise(() => {});
 		const world = make(one.leaves);
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-		await world.up.resolve({}, {});
+		world.up.resolve({}, {});
 		await settle();
 		await world.look();
 		expect(world.changed).toEqual([[null, true]]);
