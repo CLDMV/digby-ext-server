@@ -25,6 +25,8 @@
  * `stop` still says that name is ours, or under the very index it was checked against. `checked` reads as that index (null when
  * there is none or it is gone), but the entry holds it only through a `WeakRef` in `ref`: `checked` is an accessor on the entries'
  * prototype, so a spread or a clone of an entry does not copy the index, and nothing in the cache keeps a zones index alive.
+ *
+ * An answer the resolver marked `extend: false` (CLDMV/digby#165) is good for its own TTLs and no longer: see `mayOutlive`.
  */
 
 import { fold, followsNone, suffixes } from "./names.mjs";
@@ -208,6 +210,15 @@ function targetsOf(answer, info) {
 	return out;
 }
 
+/**
+ * May an answer be kept or served beyond its TTL (CLDMV/digby#165)? Only a resolver's answer with `extend: false` may not; the field
+ * is there only then. Such an answer is not raised to `cache.ttl.min`, is never served stale, is never refreshed early, and takes
+ * the place of no good answer that has not run out. Whatever would lengthen an answer's life asks here, and nothing else reads the field.
+ * @param {object} answer
+ * @returns {boolean}
+ */
+const mayOutlive = (answer) => answer.extend !== false;
+
 /** The lowest TTL in a list of records, or null when it is empty. */
 function lowest(records) {
 	let low = null;
@@ -241,7 +252,8 @@ function lifetimeOf(answer, info, policy) {
 	if (!isNegative(answer, info)) {
 		const low = lowest([...answer.answers, ...answer.authorities]);
 		if (low === null) return null;
-		ttl = Math.max(cache.ttl.min, Math.min(low, cache.ttl.max));
+		ttl = Math.min(low, cache.ttl.max);
+		if (mayOutlive(answer)) ttl = Math.max(cache.ttl.min, ttl);
 	} else {
 		// RFC 2308 section 5: a negative answer without a SOA is not cached
 		const soa = answer.authorities.find((record) => record.type === TYPE_SOA);
@@ -326,10 +338,10 @@ export function createCache({ clock, policy, reply, format, stats }) {
 
 	/**
 	 * When an entry stops being usable at all, by the policy of now (section 21.6): its expiry, or the end of the stale window
-	 * for a good answer that may be stale.
+	 * for a good answer that may be stale. One that may not outlive its TTL ends at its expiry.
 	 */
 	function end(entry) {
-		if (entry.failure !== null || entry.oversize || !current.stale.enabled) return entry.expires;
+		if (entry.failure !== null || entry.oversize || !current.stale.enabled || !mayOutlive(entry.answer)) return entry.expires;
 		return entry.expires + current.stale.window * 1000;
 	}
 
@@ -436,8 +448,9 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		const entry = entries.get(key);
 		if (entry === undefined) return null;
 		const now = clock.now();
-		// a failure or a SERVFAIL body can't come back by a change of policy: let it go. A good answer may, so it stays.
-		if (now >= entry.expires && (entry.failure !== null || entry.oversize)) {
+		// a failure, a SERVFAIL body or an answer that may not outlive its TTL can't come back by a change of policy: let it go. Any
+		// other good answer may, so it stays.
+		if (now >= entry.expires && (entry.failure !== null || entry.oversize || !mayOutlive(entry.answer))) {
 			if (touch) remove(entry);
 			return null;
 		}
@@ -510,6 +523,13 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		return entry === undefined || entry.failure !== null || clock.now() >= entry.expires ? null : entry;
 	}
 
+	/** Whether what is kept under the key stays although this answer came: a good answer that has not run out gives way to none that may not be extended. */
+	function stays(key, answer) {
+		if (mayOutlive(answer)) return false;
+		const old = unexpired(key);
+		return old !== null && !old.oversize;
+	}
+
 	return {
 		/**
 		 * A good entry that has not expired and that holds for the query, or null. Marks it as just used unless `touch` is false.
@@ -579,7 +599,9 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		/**
 		 * Keep a resolver answer under the lifetimes of 8.1. An answer with no lifetime is not kept, but its entry comes
 		 * back for the queries that waited for it. An older entry under the key goes either way, unless the answer counts over
-		 * the limit of one entry, when this throws and the older entry stays. The entry holds the answer as `capped` leaves it.
+		 * the limit of one entry, when this throws and the older entry stays, or unless the answer may not be extended and the
+		 * older one is good and has not run out: then the older one stays, and the new entry is only handed back. The entry holds
+		 * the answer as `capped` leaves it.
 		 * @param {string} key
 		 * @param {object} info - `{ name, type, class, view, lan, route, dnssec, unchecked }`
 		 * @param {object} answer - what the resolver returned
@@ -589,6 +611,7 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		put(key, info, answer, call) {
 			// made first, so an answer that can't be kept leaves the older entry as it was
 			const { ttl, entry } = entryFor(key, info, answer, call);
+			if (stays(key, answer)) return entry;
 			const old = entries.get(key);
 			if (old !== undefined) remove(old);
 			if (lasting(ttl)) add(entry);
@@ -596,13 +619,13 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		},
 
 		/**
-		 * Would `put` store this answer? Not one without a lifetime, nor one over the size of an entry or of the whole cache.
-		 * Nothing is changed. The parameters are those of `put`.
+		 * Would `put` store this answer? Not one without a lifetime, nor one over the size of an entry or of the whole cache, nor
+		 * one that may not be extended while a good answer has not run out. Nothing is changed. The parameters are those of `put`.
 		 */
 		keeps(key, info, answer, call) {
 			try {
 				const { ttl, entry } = entryFor(key, info, answer, call);
-				return lasting(ttl) && fits(entry);
+				return lasting(ttl) && fits(entry) && !stays(key, answer);
 			} catch (error) {
 				if (error.code === "too-big") return false;
 				throw error;
@@ -614,8 +637,8 @@ export function createCache({ clock, policy, reply, format, stats }) {
 
 		/**
 		 * A client's question was answered from the good entry under the key: is it due to be asked again (CLDMV/digby#112)? It
-		 * has to be popular, to have little of its life left, to say more than that the name or type does not exist, and not to
-		 * have failed a refresh within `stale.retry`.
+		 * has to be popular, to have little of its life left, to say more than that the name or type does not exist, to be one
+		 * that may be extended, and not to have failed a refresh within `stale.retry`.
 		 * @param {string} key
 		 * @param {boolean} count - whether this use counts; false for a question that was counted before
 		 * @returns {boolean}
@@ -627,7 +650,7 @@ export function createCache({ clock, policy, reply, format, stats }) {
 			const now = clock.now();
 			const life = entry.expires - entry.stored;
 			if (entry.hits < POPULAR || life < WORTH || entry.expires - now > Math.max(life / 10, LAST) || now < entry.deferred) return false;
-			return entry.answer.rcode === 0 && !isNegative(entry.answer, entry.info);
+			return mayOutlive(entry.answer) && entry.answer.rcode === 0 && !isNegative(entry.answer, entry.info);
 		},
 
 		/** A refresh of the entry under the key brought nothing to keep: leave it alone for `stale.retry`. */
