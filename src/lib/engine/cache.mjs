@@ -336,12 +336,15 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		trim();
 	}
 
+	/** Whether an entry ends with its TTL whatever the policy says, now or later: a failure, a SERVFAIL body, and an answer that may not outlive it. */
+	const endsAtExpiry = (entry) => entry.failure !== null || entry.oversize || !mayOutlive(entry.answer);
+
 	/**
 	 * When an entry stops being usable at all, by the policy of now (section 21.6): its expiry, or the end of the stale window
-	 * for a good answer that may be stale. One that may not outlive its TTL ends at its expiry.
+	 * for a good answer that may be stale.
 	 */
 	function end(entry) {
-		if (entry.failure !== null || entry.oversize || !current.stale.enabled || !mayOutlive(entry.answer)) return entry.expires;
+		if (endsAtExpiry(entry) || !current.stale.enabled) return entry.expires;
 		return entry.expires + current.stale.window * 1000;
 	}
 
@@ -448,9 +451,8 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		const entry = entries.get(key);
 		if (entry === undefined) return null;
 		const now = clock.now();
-		// a failure, a SERVFAIL body or an answer that may not outlive its TTL can't come back by a change of policy: let it go. Any
-		// other good answer may, so it stays.
-		if (now >= entry.expires && (entry.failure !== null || entry.oversize || !mayOutlive(entry.answer))) {
+		// what ends with its TTL can't come back by a change of policy: let it go. Any other good answer may, so it stays.
+		if (now >= entry.expires && endsAtExpiry(entry)) {
 			if (touch) remove(entry);
 			return null;
 		}

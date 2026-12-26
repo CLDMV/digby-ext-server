@@ -149,8 +149,8 @@ async function late(folder) {
 	await cp(fileURLToPath(new URL("../../src/lib/engine/", import.meta.url)), folder, { recursive: true });
 	let code = await readFile(`${folder}cache.mjs`, "utf8");
 	for (const [from, to] of [
-		["|| !mayOutlive(entry.answer)) return entry.expires;", "|| !mayOutlive(entry.answer)) return entry.expires + (entry.failure === null && !entry.oversize && !mayOutlive(entry.answer) ? 1000 : 0);"],
-		["(entry.failure !== null || entry.oversize || !mayOutlive(entry.answer))) {", "(entry.failure !== null || entry.oversize)) {"]
+		["!current.stale.enabled) return entry.expires;", "!current.stale.enabled) return entry.expires + (entry.failure === null && !entry.oversize && !mayOutlive(entry.answer) ? 1000 : 0);"],
+		["if (now >= entry.expires && endsAtExpiry(entry)) {", "if (now >= entry.expires && (entry.failure !== null || entry.oversize)) {"]
 	]) {
 		if (code.split(from).length !== 2) throw new Error(`the fault's text is not there exactly once: ${from}`);
 		code = code.replace(from, () => to);
