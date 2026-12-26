@@ -247,6 +247,12 @@ describe("what would leave under another classifier", () => {
 		expect(env.askers.leaving(away).map((one) => one.asked)).toEqual(Array.from({ length: 64 }, (_, i) => 120 - i));
 	});
 
+	it("A18 names a device that leaves behind 64 busier ones that stay", async () => {
+		const env = await askersEnv();
+		for (let n = 0; n < 70; n++) env.ask(many(n), 51 + n);
+		expect(env.askers.leaving((address) => (address === many(0) ? PUBLIC : HOME))).toMatchObject([{ address: many(0), asked: 51 }]);
+	});
+
 	it("A19 throws what the classifier throws; a new snapshot that throws for one leaves that one where it was", async () => {
 		const env = await askersEnv();
 		env.ask("10.0.10.1", 60);
