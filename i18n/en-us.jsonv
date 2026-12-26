@@ -34,15 +34,18 @@
 			stranger: {
 				page: {
 					outside: "{address} asks Digby for names but isn't in an internal view, so names on the internet don't work for it.",
-					recursion: "{address} is in an internal view that may not look up names on the internet."
+					recursion: "{address} is in an internal view that may not look up names on the internet.",
+					several: "{count} addresses in your home ask Digby for names, but no internal view lets them look up names on the internet, so those don't work there: {shown}{more, plural, =0 {} other { and # more}}."
 				},
 				message: {
 					outside: "A device or your router asks Digby for names but is treated as a stranger. Names on the internet fail for it and for everything behind it.",
-					recursion: "A device or your router asks Digby for names but is treated as a stranger. Names on the internet fail for it and for everything behind it."
+					recursion: "A device or your router asks Digby for names but is treated as a stranger. Names on the internet fail for it and for everything behind it.",
+					several: "Several devices ask Digby for names but are treated as strangers. Names on the internet fail for them."
 				},
 				steps: {
 					outside: "If the device belongs to your home, open Views and add its address, or its whole network, to a view with “Internal only” and “Recursion” switched on. If it's meant to be so, choose “I know about this”.",
-					recursion: "Open Views and switch on “Recursion” for that view, or add the address to an internal view that has it. If it's meant to be so, choose “I know about this”."
+					recursion: "Open Views and switch on “Recursion” for that view, or add the address to an internal view that has it. If it's meant to be so, choose “I know about this”.",
+					several: "If they belong to your home, open Views and add them, or better the whole network, to a view with “Internal only” and “Recursion” switched on. If it's meant to be so, choose “I know about this”."
 				}
 			}
 		}
