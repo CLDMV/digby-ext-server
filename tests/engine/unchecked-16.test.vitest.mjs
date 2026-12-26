@@ -7,6 +7,8 @@
 import { describe, expect, it } from "vitest";
 import { down, env, follow, hosted, lan, once, short } from "../helpers/s7b-env.mjs";
 import { alias, part, recA } from "../helpers/s3-zones.mjs";
+import { line, question as asking } from "../helpers/s10-env.mjs";
+import { lives, make } from "../helpers/x6-env.mjs";
 
 const NAME = "www.other.example.";
 const OFF = "broken.example.";
@@ -72,6 +74,45 @@ describe("a check that is switched off or on again", () => {
 		api.engine.forget([OFF]);
 		await api.pump();
 		expect([api.replies().map(short), api.calls.length]).toEqual([["0 [] 10.0.20.2"], 2]);
+		expect([await once(api, { name: NAME }), api.calls.length]).toEqual(["0 [] 10.0.20.2", 2]);
+	});
+
+	it("gives none of it to any of several clients that wait for the same call", async () => {
+		const api = await made((name, n) => (n === 1 ? [OFF] : undefined));
+		for (const client of [lan(50), lan(51), lan(52)]) api.ask({ name: NAME }, client);
+		expect(api.calls.length).toBe(1);
+		api.engine.forget([OFF]);
+		await api.pump();
+		expect([api.replies().map(short), api.calls.length]).toEqual([Array(3).fill("0 [] 10.0.20.2"), 2]);
+	});
+
+	it("gives a lookup none of it either", async () => {
+		const api = await made((name, n) => (n === 1 ? [OFF] : undefined));
+		const out = api.engine.lookup(asking({ name: NAME }));
+		expect(api.calls.length).toBe(1);
+		api.engine.forget([OFF]);
+		await api.pump();
+		expect([line(await out), api.calls.length]).toEqual(["0 [] 10.0.20.2", 2]);
+	});
+
+	it("keeps nothing of an early refresh that was running", async () => {
+		const answers = (question, options, n) => ({ ...lives(100)(question, options, n), ...(n === 1 ? {} : { unchecked: [OFF] }) });
+		const api = await make({ answers });
+		await api.fill();
+		for (const seconds of [10, 20, 95]) {
+			api.to(seconds);
+			api.hit();
+		}
+		expect(api.prefetch().started).toBe(1);
+		api.engine.forget([OFF]);
+		await api.release();
+		expect(api.hit()).toBe("10.0.20.1");
+	});
+
+	it("drops a failure kept under another name, which may be an alias of the domain", async () => {
+		const api = await made(() => undefined);
+		expect(await once(api, { name: NAME }, lan(), down)).toMatch(/^2 /);
+		api.engine.forget([OFF]);
 		expect([await once(api, { name: NAME }), api.calls.length]).toEqual(["0 [] 10.0.20.2", 2]);
 	});
 

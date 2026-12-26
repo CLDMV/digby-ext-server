@@ -74,9 +74,10 @@ export function createUpstream({ reach, apart, now, changed = () => {} }) {
 	}
 
 	/**
-	 * Be told of the entries for single domains, once for each resolver: other leaves (it was mounted again) or another `own` (it
-	 * was reloaded in place) are another resolver. Once it follows, whatever
-	 * was kept unchecked goes, since nobody can say what changed while nobody followed.
+	 * Be told of the entries for single domains, once for each resolver: other leaves (it was mounted again) or another `own` (it was
+	 * started again, and gives another one each time) are another resolver. Once it follows, whatever was kept unchecked goes, since
+	 * nobody can say what changed while nobody followed. An `unready` alone says nothing of that: during an outage every question may
+	 * end so, and what was kept is needed then.
 	 */
 	function follow() {
 		const found = surface;
@@ -139,8 +140,6 @@ export function createUpstream({ reach, apart, now, changed = () => {} }) {
 		if (stopped || kept === null) return;
 		const at = now();
 		if (at - toldAt < AGAIN) return;
-		// It may have started anew with the same `own`: follow it anew.
-		unfollow();
 		if (find() === null) return;
 		toldAt = at;
 		tell(kept);

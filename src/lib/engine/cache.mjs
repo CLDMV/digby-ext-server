@@ -487,8 +487,8 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		const left = typeof unchecked === "string" ? fold(unchecked) : null;
 		const listed = (each) => left === null || fold(each) === left;
 		return (info, answer) => {
-			// an answer is matched by its list; a running call has none yet, so it is matched whatever it will say
-			if (unchecked !== undefined && answer !== undefined && answer?.unchecked?.some(listed) !== true) return false;
+			// an answer is matched by its list; a running call has none yet and a failure (null) names nobody, so they always are
+			if (unchecked !== undefined && answer !== undefined && answer !== null && answer?.unchecked?.some(listed) !== true) return false;
 			if (view !== undefined && info.view !== view) return false;
 			if (wanted === null) return true;
 			const own = fold(info.name);

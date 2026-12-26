@@ -95,7 +95,16 @@ describe("following the resolver's entries", () => {
 		warn.mockRestore();
 	});
 
-	it("follows anew when it hands over the listeners after an unready", async () => {
+	it("follows again when the same leaves come with another `own`", async () => {
+		const [one, two] = [resolver(), resolver()];
+		const world = make(one.leaves);
+		await world.look();
+		one.leaves.listeners = two.leaves.listeners;
+		await world.look();
+		expect([one.followed, one.ended, world.changed]).toEqual([2, 1, [null, null]]);
+	});
+
+	it("is not followed anew after an unready, however often, and nothing is dropped for it", async () => {
 		const one = resolver();
 		const world = make(one.leaves);
 		await world.up.listeners(LIST);
@@ -103,9 +112,12 @@ describe("following the resolver's entries", () => {
 		one.answer = () => {
 			throw Object.assign(new Error("no listeners"), { code: "unready" });
 		};
-		await expect(world.up.resolve({}, {})).rejects.toMatchObject({ code: "unready" });
-		await settle();
-		expect([one.followed, one.ended, world.changed]).toEqual([2, 1, [null, null]]);
+		for (let i = 0; i < 3; i++) {
+			world.time += 2000;
+			await expect(world.up.resolve({}, {})).rejects.toMatchObject({ code: "unready" });
+			await settle();
+		}
+		expect([one.followed, one.ended, world.changed]).toEqual([1, 0, [null]]);
 	});
 
 	it("ends it on stop, follows no more, and passes nothing on", async () => {
