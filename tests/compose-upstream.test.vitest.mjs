@@ -191,7 +191,8 @@ describe("the server with the real resolver", () => {
 			recordType: "resolver-policy",
 			op: "create",
 			id: UUID.TB().toString(),
-			fields: { mode: "forward", forward: { to: [{ address: FWD }] }, validation: "on" }
+			// also for clients outside: without the mark nothing of theirs would ever be sent, and P34 would show nothing
+			fields: { mode: "forward", forward: { to: [{ address: FWD, outside: true }] }, validation: "on" }
 		});
 		await turn();
 	}, 300_000);
@@ -306,6 +307,8 @@ describe("the server with the real resolver", () => {
 		const name = "www.plain.com.";
 		const from = out(80);
 		const before = tree.calls.length;
+		// another name of a client outside is asked about, so that nothing asked below says something
+		expect((await ask("out.example.com.", { from: out(83) })).rcode).toBe(3);
 		const on = await send(name, { from, id: 7 });
 		await push(HOME().filter((zone) => zone.zone !== "plain.com."), { disabled: [{ zone: "plain.com.", hidden: true }] });
 		const off = await send(name, { from: out(81), id: 7 });
@@ -316,6 +319,7 @@ describe("the server with the real resolver", () => {
 		expect(Buffer.from(failed).toString("hex")).toBe(Buffer.from(on).toString("hex"));
 		expect(shown(on).rcode).toBe(2);
 		const names = tree.calls.slice(before).map((call) => wire.decode(call.data).questions[0].name.toLowerCase());
+		expect(names).toContain("out.example.com.");
 		expect(names.filter((each) => each === "plain.com." || each.endsWith(".plain.com."))).toEqual([]);
 	});
 
