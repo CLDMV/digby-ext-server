@@ -153,7 +153,9 @@ async function late(folder) {
 	let code = await readFile(`${folder}cache.mjs`, "utf8");
 	for (const [from, to] of [
 		["!current.stale.enabled) return entry.expires;", "!current.stale.enabled) return entry.expires + (entry.failure === null && !entry.oversize && !mayOutlive(entry.answer) ? 1000 : 0);"],
-		["if (now >= entry.expires && endsAtExpiry(entry)) {", "if (now >= entry.expires && (entry.failure !== null || entry.oversize)) {"]
+		["if (now >= entry.expires && endsAtExpiry(entry)) {", "if (now >= entry.expires && (entry.failure !== null || entry.oversize)) {"],
+		// the second look at the clock would hide the fault
+		["if (endsAtExpiry(entry)) return null;", "if (entry.failure !== null) return null;"]
 	]) {
 		if (code.split(from).length !== 2) throw new Error(`the fault's text is not there exactly once: ${from}`);
 		code = code.replace(from, () => to);
