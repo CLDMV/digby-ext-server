@@ -97,7 +97,7 @@ const resolverOf = (seed) => (question, options) => {
 	const sign = (records) => (signed ? records.flatMap((r) => [r, recSig(r.name, r.type, "example.net.", { ttl })]) : records);
 	const dataAt = (at) => {
 		if (type === T.AAAA) return record(at, T.AAAA, { address: "2001:db8::1" }, ttl);
-		if (type === 16) return record(at, 16, { strings: [`seed ${seed}`] }, ttl);
+		if (type === 16) return record(at, 16, { strings: [Buffer.from(`seed ${seed}`)] }, ttl);
 		if (type === T.DS) return record(at, T.DS, { keyTag: 1, algorithm: 13, digestType: 2, digest: new Uint8Array(32) }, ttl);
 		return recA(at, "203.0.113.7", ttl);
 	};
