@@ -227,7 +227,7 @@ describe("what of ours makes it the long way", () => {
 	});
 
 	it("an answer too large to send is SERVFAIL every time, encoded once for the entry", async () => {
-		const answers = (question) => part({ answers: Array.from({ length: 300 }, (_, i) => record(question.name, 16, { strings: [`${i}`.padStart(250, "x")] })) });
+		const answers = (question) => part({ answers: Array.from({ length: 300 }, (_, i) => record(question.name, 16, { strings: [Buffer.from(`${i}`.padStart(250, "x"))] })) });
 		const p = await pair({ seen, answers });
 		expect(await times(p, 5, { name: WWW, type: 16 })).toEqual(["2  | 0,0", ...Array(4).fill("2  | 1,0")]);
 		// the first reply, made while the query waited, and the entry's one body; the long way encodes for each reply
