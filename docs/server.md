@@ -247,7 +247,7 @@ The server makes its engine when it starts. Without a resolver every question th
 
 `server.names.kept({ name })` is a leaf without a command: true when the name is one of those that [never leave your network](#names-that-never-leave-your-network), whether or not a zone of yours covers it. A name that isn't a domain name is `BAD_NAME`. Every leaf is refused to other extensions.
 
-In what `server.stats` answers, `ready` means that both snapshots have arrived. `failed` names the zones that answer SERVFAIL because they have no usable version, `held` those in the middle of a privacy change, and `older` those that still serve the version from before an edit that didn't take.
+In what `server.stats` answers, `ready` means that both snapshots have arrived. `failed` names the zones that answer SERVFAIL because they have no usable version, `held` those refused to clients outside or to everyone, in the middle of a privacy change or because only the LAN may still get their older version, and `older` those that still serve the version from before an edit that didn't take.
 
 ## The policy
 
