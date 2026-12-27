@@ -67,8 +67,12 @@ export default {
 		"snapshot.zones.set": ["@cldmv/digby-ext-zones"],
 		"snapshot.zones.hold": ["@cldmv/digby-ext-zones"],
 		"snapshot.zones.release": ["@cldmv/digby-ext-zones"],
+		// Whether a name is one that is answered here and never asked in public (CLDMV/digby#13): for zones, which has to know it of a zone that is switched off.
+		"names.kept": ["@cldmv/digby-ext-zones"],
 		// Who would stop being inside under a classifier that isn't saved yet (CLDMV/digby#113): views asks before it saves.
 		"askers.leaving": ["@cldmv/digby-ext-views"],
+		// What is wrong with the DNS server, with addresses of devices (CLDMV/digby#18): for the health page alone.
+		findings: ["@cldmv/digby-ext-health"],
 		// Which classifier the server answers with (CLDMV/digby#159): views asks while it has a fault to report.
 		"snapshot.served": ["@cldmv/digby-ext-views"]
 	}

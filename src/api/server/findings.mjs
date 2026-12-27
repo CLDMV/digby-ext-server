@@ -15,8 +15,8 @@
 
 /**
  * @fileoverview Slothlet leaf, `ext.<app>.server.findings` (CLDMV/digby#18): what is wrong with the DNS server, as a finished
- * list, from memory. It names addresses of devices: it is not in `public` and no command, and `callers` of the manifest is to
- * open it to `@cldmv/digby-ext-health` alone.
+ * list, from memory. It names addresses of devices: it is not in `public` and no command, and `callers` of the manifest
+ * opens it to `@cldmv/digby-ext-health` alone.
  */
 
 import { findingsOf } from "../../lib/findings.mjs";

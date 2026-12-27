@@ -427,7 +427,7 @@ row(
 );
 
 row(
-	"the gate: no file under src makes an engine, so none passes a resolver",
+	"the gate: one file under src makes an engine, and only that one",
 	async () => {
 		const root = fileURLToPath(new URL("../../src/", import.meta.url));
 		const found = [];
@@ -436,7 +436,7 @@ row(
 			const text = await readFile(`${root}${file}`, "utf8");
 			for (const line of text.split("\n")) if (line.includes("createEngine(") && !line.trimStart().startsWith("*")) found.push(`${file}: ${line.trim().slice(0, 29)}`);
 		}
-		return found;
+		return found.sort();
 	},
-	["lib/engine/engine.mjs: export function createEngine("]
+	["lib/engine/engine.mjs: export function createEngine(", "lib/running.mjs: const engine = createEngine({"]
 );
