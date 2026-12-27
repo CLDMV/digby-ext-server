@@ -41,8 +41,7 @@ const cname = (name, target, ttl) => ({ name, type: TYPE.CNAME, class: CLASS.IN,
 const ns = (ttl) => ({ name: ZONE, type: TYPE_NS, class: CLASS.IN, ttl, data: { target: "ns1.example.net." } });
 const rrsig = (ttl) => ({ name: NAME, type: TYPE_RRSIG, class: CLASS.IN, ttl, data: { typeCovered: 1, algorithm: 13, labels: 3, originalTtl: MONTH, expiration: 1_800_000_000, inception: 1_790_000_000, keyTag: 12345, signerName: ZONE, signature: new Uint8Array(64) } });
 const soa = (ttl, minimum) => ({ name: ZONE, type: TYPE.SOA, class: CLASS.IN, ttl, data: { mname: "ns1.example.net.", rname: "hostmaster.example.net.", serial: 7, refresh: 3600, retry: 600, expire: DAY, minimum } });
-// a DNAME is opaque rdata to the codec: the wire form of `t.example.org.`
-const dname = (ttl) => ({ name: ZONE, type: TYPE_DNAME, class: CLASS.IN, ttl, data: { data: Uint8Array.from([1, 116, 7, 101, 120, 97, 109, 112, 108, 101, 3, 111, 114, 103, 0]) } });
+const dname = (ttl) => ({ name: ZONE, type: TYPE_DNAME, class: CLASS.IN, ttl, data: { target: "t.example.org." } });
 const answerOf = (answers, over = {}) => ({ rcode: 0, answers, authorities: [], authenticated: false, next: null, ...over });
 const infoOf = (over = {}) => ({ name: NAME, type: TYPE.A, class: CLASS.IN, view: "lan", lan: true, route: null, dnssec: false, unchecked: false, ...over });
 
