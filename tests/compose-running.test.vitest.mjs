@@ -43,7 +43,8 @@ describe("status", () => {
 		expect(status).toMatchObject({ ready: true, resolver: false, listeners: [] });
 		expect(status.snapshots.zones.failed).toEqual(["lab.example.org."]);
 		expect(status.snapshots.zones.older).toEqual([expect.objectContaining({ zone: "example.com.", code: "APEX_NS_REQUIRED", lan: true })]);
-		expect(status.snapshots.zones.held).toEqual(["held.example.net."]);
+		// an older version that only the LAN gets is refused to clients outside, so that zone is held too
+		expect(status.snapshots.zones.held).toEqual(["example.com.", "held.example.net."]);
 		expect(status.policy.source).toBe("default");
 	});
 
