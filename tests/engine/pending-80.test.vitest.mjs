@@ -109,7 +109,7 @@ async function finish(env) {
 	await settled();
 }
 
-const ZERO = { calls: 0, open: 0, isolated: 0, lookups: 0, waiting: 0, addresses: 0, starters: 0 };
+const ZERO = { calls: 0, open: 0, isolated: 0, lookups: 0, waiting: 0, addresses: 0, starters: 0, refresh: { calls: 0, starters: 0 } };
 
 /** `count` queries for one name from the addresses `address(i)` gives; the promises. */
 function crowd(env, count, address, over = {}) {

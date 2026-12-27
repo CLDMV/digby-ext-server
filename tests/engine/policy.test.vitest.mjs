@@ -79,6 +79,7 @@ describe("an empty policy (row 4.13)", () => {
 			tcp: { idle: 10000, pipeline: 64, limit: { source: 50, total: 500 } },
 			cache: { size: 64 * MIB, ttl: { min: 0, max: 604800 }, negative: { max: 10800 }, failure: 5 },
 			stale: { enabled: true, window: 86400, wait: 1800, retry: 30000 },
+			prefetch: { enabled: true },
 			pending: { total: 2000, client: 100, internal: 1000, deadline: 4000 }
 		});
 	});

@@ -32,7 +32,7 @@ const NAME = "www.example.net.";
 const NEVER = () => false;
 const NOBODY = () => null;
 const NO_DNSSEC = { wanted: false, unchecked: false };
-const ZERO = { calls: 0, open: 0, isolated: 0, lookups: 0, waiting: 0, addresses: 0, starters: 0 };
+const ZERO = { calls: 0, open: 0, isolated: 0, lookups: 0, waiting: 0, addresses: 0, starters: 0, refresh: { calls: 0, starters: 0 } };
 
 function soaOf(name, ttl, minimum) {
 	return {
