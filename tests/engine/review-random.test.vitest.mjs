@@ -112,7 +112,7 @@ it("random: nobody gets another question's answer, and every counter, slot and t
 		expect(bad.slice(0, 3), `seed ${seed}`).toEqual([]);
 		clock.advance(4000);
 		for (let i = 0; i < 20; i++) await Promise.resolve();
-		expect({ queries: open, timers: clock.pending(), ...miss.size(), now: stats.pending.now }).toEqual({ queries: 0, open: 0, timers: 0, calls: 0, isolated: 0, lookups: 0, waiting: 0, addresses: 0, starters: 0, now: 0 });
+		expect({ queries: open, timers: clock.pending(), ...miss.size(), now: stats.pending.now }).toEqual({ queries: 0, open: 0, timers: 0, calls: 0, isolated: 0, lookups: 0, waiting: 0, addresses: 0, starters: 0, refresh: { calls: 0, starters: 0 }, now: 0 });
 		cache.flush();
 		expect(cache.size()).toEqual({ entries: 0, size: 0 });
 	}
