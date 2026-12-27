@@ -312,7 +312,7 @@ export function createCache({ clock, policy, reply, format, stats }) {
 	const ring = makeRing();
 	let total = 0;
 	let seq = 0;
-	/** How often what was kept unchecked has been dropped: a call or an entry from before has a lower one (`lapsed`). */
+	/** How often what was kept unchecked has been dropped: a call or an entry from before has a lower one (`check`). */
 	let era = 0;
 	/** The `era` of the last flush with `all`: no part from before it is used, marked or not. */
 	let wiped = 0;
@@ -607,12 +607,15 @@ export function createCache({ clock, policy, reply, format, stats }) {
 
 		/**
 		 * Does an entry still hold for a query with these zones, this `address` and this `stop`? For the engine, after a wait, for the
-		 * parts of a chain it holds. A good entry is remembered as checked against the zones.
+		 * parts of a chain it holds. A good entry is remembered as checked against the zones. One from before a flush holds for no
+		 * query, not even for one that has held it since: after a flush with `all` every one, after a flush by `unchecked` those that a
+		 * check was left out for.
 		 * @param {object} entry
 		 * @param {{ zones?: object, address?: Function, stop?: Function }} query
 		 * @returns {boolean}
 		 */
 		check(entry, { zones, address, stop }) {
+			if (entry.born < wiped || (entry.born < era && entry.unchecked !== undefined)) return false;
 			return holds(entry, { zones, address, stop }, true);
 		},
 
@@ -743,19 +746,12 @@ export function createCache({ clock, policy, reply, format, stats }) {
 		 */
 		matcher,
 
-		/** The number a call takes when it starts, for `lapsed`. */
+		/** The number a call takes when it starts, for `check`. */
 		era: () => era,
 
 		/**
-		 * Was this part asked for before a flush by `unchecked`, and was a check left out for it? Then no query uses it any more,
-		 * one that has held it since before the flush neither. The same for every part from before a flush with `all`.
-		 * @param {{ born: number, unchecked?: string[] }} part
-		 */
-		lapsed: (part) => part.born < wiped || (part.born < era && part.unchecked !== undefined),
-
-		/**
 		 * Empty the cache, or take out what matches. Nothing given empties it; `below` takes everything under the name.
-		 * Call `miss.flush` with the same argument first. `all` also takes the parts that waiting queries hold, see `lapsed`.
+		 * Call `miss.flush` with the same argument first. `all` also takes the parts that waiting queries hold, see `check`.
 		 * @param {{ name?: string, view?: string, below?: boolean, all?: boolean }} [what]
 		 * @returns {{ removed: number }}
 		 */

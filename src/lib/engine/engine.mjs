@@ -50,7 +50,7 @@ import { createNear } from "./near.mjs";
 import { readPolicy } from "./policy.mjs";
 import { createReply } from "./reply.mjs";
 import { copyStats, createStats } from "./stats.mjs";
-import { TRANSPORTS } from "./transport.mjs";
+import { SHORTEST, TRANSPORTS } from "./transport.mjs";
 import { address as zoneAddress, stops } from "./zone.mjs";
 
 const NOERROR = 0;
@@ -637,7 +637,7 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 	 */
 	function partOver(touch, parts, key, query) {
 		let part = parts.get(key) ?? null;
-		if (part !== null && (cache.lapsed(part) || !cache.check(part, query))) {
+		if (part !== null && !cache.check(part, query)) {
 			parts.delete(key);
 			part = null;
 		}
@@ -1050,12 +1050,12 @@ export function createEngine({ wire, snapshots, resolve = null, own = null, poli
 	 * @param {string} [args.view] - instead of the client's
 	 * @param {boolean} [args.recurse] - the RD bit
 	 * @param {boolean} [args.dnssec] - the DO bit
-	 * @param {"udp"|"tcp"} [args.transport] - for what is truncated
+	 * @param {string} [args.transport] - a name in `TRANSPORTS`, for what is truncated
 	 * @param {boolean} [args.outside] - false: only what our own zones answer by themselves, for who may not see what is in the memory
 	 * @returns {Promise<object>} the reply, its records as the codec decodes them
 	 * @throws {Error} with `code`: `BAD_REQUEST` (field `client`), `UNKNOWN_VIEW`, `BAD_TYPE`, `NOT_READY`, `PERMISSION_DENIED`, `BUSY`, `READ_ONLY`
 	 */
-	async function lookup({ name, type, client, listener = null, view, recurse = true, dnssec = false, transport = "udp", outside = true } = {}) {
+	async function lookup({ name, type, client, listener = null, view, recurse = true, dnssec = false, transport = SHORTEST, outside = true } = {}) {
 		if (closed) throw notReady();
 		if (client === undefined && view === undefined) throw lookupError("BAD_REQUEST", "lookup needs a client or a view", { field: "client" });
 		const addr = client === undefined ? null : parseAddress(client);

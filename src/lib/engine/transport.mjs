@@ -35,3 +35,6 @@ export const TRANSPORTS = Object.freeze(
 		https: facts(false, true, false, false, true)
 	})
 );
+
+/** The one that cuts a reply to the client's size: a lookup shows this unless it is told otherwise. */
+export const SHORTEST = "udp";
